@@ -1,23 +1,35 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   Loader2,
   Lock,
   X,
 } from 'lucide-react';
-import { PROVIDER_LIST, PROVIDERS, getLLMConfig, saveLLMConfig } from '../utils/llmConfig';
+import {
+  DEFAULT_OLLAMA_BASE_URL,
+  PROVIDER_LIST,
+  PROVIDERS,
+  getLLMConfig,
+  saveLLMConfig,
+} from '../utils/llmConfig';
 
 const API = import.meta.env.VITE_API_URL || '/api';
+const CLOUDFLARED_CMD =
+  'cloudflared tunnel --url http://localhost:11434 --http-host-header="localhost:11434"';
 
 export default function EngineModal({ onClose, onSaved }) {
   const initial = getLLMConfig();
   const [provider, setProvider] = useState(initial.provider);
   const [model, setModel] = useState(initial.model);
   const [apiKey, setApiKey] = useState(initial.apiKey);
+  const [baseUrl, setBaseUrl] = useState(initial.baseUrl || DEFAULT_OLLAMA_BASE_URL);
   const [showKey, setShowKey] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
 
@@ -52,6 +64,7 @@ export default function EngineModal({ onClose, onSaved }) {
 
     setIsTesting(true);
     setTestResult(null);
+    const cleanedBaseUrl = baseUrl.trim().replace(/\/+$/, '');
     try {
       const res = await fetch(`${API}/llm/test`, {
         method: 'POST',
@@ -60,6 +73,7 @@ export default function EngineModal({ onClose, onSaved }) {
           provider: activeProvider.id,
           model: model.trim() || activeProvider.defaultModel,
           api_key: activeProvider.requiresKey ? apiKey.trim() : '',
+          base_url: activeProvider.id === 'ollama' ? cleanedBaseUrl : '',
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -98,9 +112,23 @@ export default function EngineModal({ onClose, onSaved }) {
       provider: activeProvider.id,
       model: model.trim() || activeProvider.defaultModel,
       apiKey: activeProvider.requiresKey ? apiKey.trim() : '',
+      baseUrl:
+        activeProvider.id === 'ollama'
+          ? baseUrl.trim().replace(/\/+$/, '') || DEFAULT_OLLAMA_BASE_URL
+          : baseUrl,
     });
     onSaved?.(saved);
     onClose();
+  };
+
+  const handleCopyCloudflared = async () => {
+    try {
+      await navigator.clipboard.writeText(CLOUDFLARED_CMD);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 1800);
+    } catch {
+      // Fallback ignored if clipboard blocked
+    }
   };
 
   return (

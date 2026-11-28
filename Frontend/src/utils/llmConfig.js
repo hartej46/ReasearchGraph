@@ -1,4 +1,5 @@
 export const LLM_STORAGE_KEY = 'rg_llm_config';
+export const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434';
 
 export const PROVIDERS = {
   ollama: {
@@ -40,6 +41,12 @@ export const PROVIDERS = {
 
 export const PROVIDER_LIST = Object.values(PROVIDERS);
 
+function normalizeBaseUrl(raw) {
+  if (typeof raw !== 'string') return DEFAULT_OLLAMA_BASE_URL;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return trimmed || DEFAULT_OLLAMA_BASE_URL;
+}
+
 export function getLLMConfig() {
   try {
     const raw = localStorage.getItem(LLM_STORAGE_KEY);
@@ -48,6 +55,7 @@ export function getLLMConfig() {
         provider: 'ollama',
         model: PROVIDERS.ollama.defaultModel,
         apiKey: '',
+        baseUrl: DEFAULT_OLLAMA_BASE_URL,
       };
     }
     const parsed = JSON.parse(raw);
@@ -63,12 +71,14 @@ export function getLLMConfig() {
         : typeof parsed?.api_key === 'string'
           ? parsed.api_key
           : '';
-    return { provider, model, apiKey };
+    const baseUrl = normalizeBaseUrl(parsed?.baseUrl ?? parsed?.base_url);
+    return { provider, model, apiKey, baseUrl };
   } catch {
     return {
       provider: 'ollama',
       model: PROVIDERS.ollama.defaultModel,
       apiKey: '',
+      baseUrl: DEFAULT_OLLAMA_BASE_URL,
     };
   }
 }
@@ -83,8 +93,9 @@ export function saveLLMConfig(config) {
   const apiKey = PROVIDERS[provider].requiresKey && typeof config?.apiKey === 'string'
     ? config.apiKey.trim()
     : '';
+  const baseUrl = normalizeBaseUrl(config?.baseUrl ?? config?.base_url);
 
-  const normalized = { provider, model, apiKey };
+  const normalized = { provider, model, apiKey, baseUrl };
   try {
     localStorage.setItem(LLM_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
@@ -95,9 +106,13 @@ export function saveLLMConfig(config) {
 
 export function getLLMHeaders() {
   const cfg = getLLMConfig();
-  return {
+  const headers = {
     'X-LLM-Provider': cfg.provider,
     'X-LLM-Model': cfg.model,
     'X-LLM-API-Key': cfg.apiKey || '',
   };
+  if (cfg.provider === 'ollama') {
+    headers['X-LLM-Base-URL'] = cfg.baseUrl || '';
+  }
+  return headers;
 }
