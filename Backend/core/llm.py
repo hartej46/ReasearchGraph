@@ -81,6 +81,15 @@ async def call_llm(
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             if provider == "ollama":
+                raw_base = (cfg.get("base_url") or "").strip().rstrip("/")
+                if raw_base:
+                    if not raw_base.lower().startswith(("http://", "https://")):
+                        raise ValueError(
+                            "Invalid Ollama base URL: must start with 'http://' or 'https://'."
+                        )
+                    ollama_url = f"{raw_base}/api/chat"
+                else:
+                    ollama_url = OLLAMA_CHAT_URL
                 payload = {
                     "model": model,
                     "messages": messages,
@@ -88,7 +97,7 @@ async def call_llm(
                 }
                 if json_mode:
                     payload["format"] = "json"
-                res = await client.post(OLLAMA_CHAT_URL, json=payload)
+                res = await client.post(ollama_url, json=payload)
                 _raise_for_provider_status(provider, res)
                 data = res.json()
                 return str(data["message"]["content"])
@@ -185,10 +194,14 @@ def resolve_verifier_config(
     p_provider = (primary.get("provider") or "ollama").strip().lower()
     provider = v_provider or p_provider
     api_key = v_key or ((primary.get("api_key") or "").strip() if provider == p_provider else "")
+    base_url = (verifier_config.get("base_url") or "").strip().rstrip("/") or (
+        (primary.get("base_url") or "").strip().rstrip("/") if provider == p_provider else ""
+    )
     return {
         "provider": provider,
         "model": v_model,
         "api_key": api_key,
+        "base_url": base_url,
     }
 
 

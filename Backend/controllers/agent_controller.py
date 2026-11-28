@@ -39,6 +39,7 @@ def extract_llm_config(request: Request) -> dict:
         "provider": (request.headers.get("X-LLM-Provider") or "ollama").strip().lower(),
         "model": (request.headers.get("X-LLM-Model") or "").strip(),
         "api_key": (request.headers.get("X-LLM-API-Key") or "").strip(),
+        "base_url": (request.headers.get("X-LLM-Base-URL") or "").strip().rstrip("/"),
     }
 
 
@@ -115,6 +116,7 @@ async def test_llm(body: LLMTestRequest) -> dict:
         "provider": (body.provider or "ollama").strip().lower(),
         "model": (body.model or "").strip(),
         "api_key": (body.api_key or "").strip(),
+        "base_url": (body.base_url or "").strip().rstrip("/"),
     }
     try:
         reply = await call_llm("Reply with OK", config=config, timeout=20.0)

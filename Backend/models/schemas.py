@@ -60,6 +60,7 @@ class LLMTestRequest(BaseModel):
     provider: str = "ollama"
     model: str = ""
     api_key: str = ""
+    base_url: str = ""
 
 
 class WhatIfRequest(BaseModel):
