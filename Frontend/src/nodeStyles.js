@@ -1,34 +1,69 @@
 export const NODE_TYPE_STYLES = {
   paper: {
-    accent: '#2563EB',
+    label: 'Paper',
+    purpose: 'Research source',
+    accent: '#4F46E5',
+    darkAccent: '#818CF8',
+  },
+  reference: {
+    label: 'Reference',
+    purpose: 'Supporting literature',
+    accent: '#4F46E5',
+    darkAccent: '#818CF8',
   },
   question: {
+    label: 'Hypothesis',
+    purpose: 'Research question',
     accent: '#7C3AED',
+    darkAccent: '#A78BFA',
   },
   dataset: {
+    label: 'Dataset',
+    purpose: 'Research data',
     accent: '#0891B2',
+    darkAccent: '#22D3EE',
   },
   experiment: {
-    accent: '#D97706',
+    label: 'Experiment',
+    purpose: 'Executable experiment',
+    accent: '#B45309',
+    darkAccent: '#FBBF24',
+  },
+  code: {
+    label: 'Code',
+    purpose: 'Implementation',
+    accent: '#4F46E5',
+    darkAccent: '#818CF8',
   },
   error_fix: {
-    accent: '#E11D48',
+    label: 'Fix',
+    purpose: 'Error resolution',
+    accent: '#BE123C',
+    darkAccent: '#FB7185',
   },
   result: {
-    accent: '#059669',
+    label: 'Result',
+    purpose: 'Experimental output',
+    accent: '#15803D',
+    darkAccent: '#4ADE80',
   },
   note: {
-    accent: '#57534E',
+    label: 'Note',
+    purpose: 'Human observation',
+    accent: '#71717A',
     darkAccent: '#A1A1AA',
   },
   what_if: {
-    accent: '#D97706',
-  },
-  code: {
-    accent: '#6366F1',
+    label: 'Hypothesis',
+    purpose: 'What-if branch',
+    accent: '#B45309',
+    darkAccent: '#FBBF24',
   },
   group: {
-    accent: '#0EA5E9',
+    label: 'Cluster',
+    purpose: 'Topic group',
+    accent: '#4F46E5',
+    darkAccent: '#818CF8',
   },
 };
 
