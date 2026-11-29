@@ -128,6 +128,9 @@ export default function LandingPage() {
             <a href="#workflow" className="rg-nav-link">
               Workflow
             </a>
+            <a href="#comparison" className="rg-nav-link">
+              Compare
+            </a>
             <a
               href="https://github.com/hartej46/ReasearchGraph"
               target="_blank"
@@ -422,6 +425,73 @@ clf = DecisionTreeClassifier(
           </div>
         </section>
 
+        {/* System Comparison Section */}
+        <section id="comparison" className="rg-compare-section">
+          <div className="rg-container">
+            <div className="rg-compare-head">
+              <div className="rg-section-eyebrow">How ResearchGraph Differs</div>
+              <h2 className="rg-section-heading">Built to close both the organization and execution gaps.</h2>
+            </div>
+
+            <div className="rg-compare-table-wrap">
+              <table className="rg-compare-table">
+                <thead>
+                  <tr>
+                    <th>Capability</th>
+                    <th>Zotero / Browser Tabs</th>
+                    <th>Obsidian / Notion</th>
+                    <th>Jupyter / Colab</th>
+                    <th>Standard AI Chat</th>
+                    <th className="is-highlight">ResearchGraph</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Spatial Knowledge Map</td>
+                    <td>Linear lists</td>
+                    <td>Notes only</td>
+                    <td>Sequential cells</td>
+                    <td>Scrollback log</td>
+                    <td className="is-highlight">Typed nodes &amp; semantic links</td>
+                  </tr>
+                  <tr>
+                    <td>Laptop-CPU Execution &amp; Auto-Fix</td>
+                    <td>No</td>
+                    <td>No</td>
+                    <td>Manual debugging</td>
+                    <td>Unverified snippets</td>
+                    <td className="is-highlight">Live sandbox + dependency &amp; data auto-fix</td>
+                  </tr>
+                  <tr>
+                    <td>Persistent Error Memory</td>
+                    <td>No</td>
+                    <td>Manual wiki</td>
+                    <td>Lost on restart</td>
+                    <td>Session-scoped</td>
+                    <td className="is-highlight">Linked error-fix memory nodes</td>
+                  </tr>
+                  <tr>
+                    <td>Evolving Agent Team</td>
+                    <td>No</td>
+                    <td>Single prompt</td>
+                    <td>No</td>
+                    <td>Stateless bot</td>
+                    <td className="is-highlight">Controller + inline quality feedback</td>
+                  </tr>
+                  <tr>
+                    <td>Human-in-the-Loop Control</td>
+                    <td>Manual</td>
+                    <td>Manual</td>
+                    <td>Manual</td>
+                    <td>Auto-overwrites</td>
+                    <td className="is-highlight">Approve, Dismiss, Revise, or Stop anytime</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         {/* Closing Conversion Band */}
         <section className="rg-cta-band">
           <div className="rg-container rg-cta-inner">
@@ -468,6 +538,7 @@ clf = DecisionTreeClassifier(
             <a href="#problem" className="rg-footer-link">Why ResearchGraph</a>
             <a href="#product" className="rg-footer-link">Product</a>
             <a href="#workflow" className="rg-footer-link">Branching</a>
+            <a href="#comparison" className="rg-footer-link">Compare</a>
             <a
               href="https://github.com/hartej46/ReasearchGraph"
               target="_blank"
