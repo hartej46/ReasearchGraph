@@ -255,6 +255,91 @@ async def search_github(query: str, max_results: int = 5) -> list[dict]:
     ]
 
 
+async def search_huggingface(query: str, kind: str = "all", max_results: int = 4) -> dict:
+    """Search Hugging Face Hub for models, datasets, and papers."""
+    normalized_kind = (kind or "all").strip().lower()
+    limit = max(1, min(int(max_results or 4), 10))
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    results: dict[str, list[dict]] = {"models": [], "datasets": [], "papers": []}
+
+    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, headers=headers, follow_redirects=True) as client:
+        if normalized_kind in ("all", "models", "model"):
+            try:
+                resp = await client.get(
+                    "https://huggingface.co/api/models",
+                    params={"search": query, "sort": "downloads", "direction": -1, "limit": limit},
+                )
+                if resp.status_code == 200:
+                    for item in resp.json()[:limit]:
+                        repo_id = item.get("id") or item.get("modelId") or ""
+                        if not repo_id:
+                            continue
+                        results["models"].append(
+                            {
+                                "id": repo_id,
+                                "url": f"https://huggingface.co/{repo_id}",
+                                "pipeline_tag": item.get("pipeline_tag") or "",
+                                "downloads": item.get("downloads", 0),
+                                "likes": item.get("likes", 0),
+                                "tags": (item.get("tags") or [])[:6],
+                            }
+                        )
+            except Exception:
+                pass
+
+        if normalized_kind in ("all", "datasets", "dataset"):
+            try:
+                resp = await client.get(
+                    "https://huggingface.co/api/datasets",
+                    params={"search": query, "sort": "downloads", "direction": -1, "limit": limit},
+                )
+                if resp.status_code == 200:
+                    for item in resp.json()[:limit]:
+                        repo_id = item.get("id") or ""
+                        if not repo_id:
+                            continue
+                        results["datasets"].append(
+                            {
+                                "id": repo_id,
+                                "url": f"https://huggingface.co/datasets/{repo_id}",
+                                "downloads": item.get("downloads", 0),
+                                "likes": item.get("likes", 0),
+                                "tags": (item.get("tags") or [])[:6],
+                            }
+                        )
+            except Exception:
+                pass
+
+        if normalized_kind in ("all", "papers", "paper"):
+            try:
+                resp = await client.get(
+                    "https://huggingface.co/api/papers",
+                    params={"q": query, "limit": limit},
+                )
+                if resp.status_code == 200:
+                    raw_papers = resp.json()
+                    if isinstance(raw_papers, list):
+                        for item in raw_papers[:limit]:
+                            paper = item.get("paper") or item
+                            paper_id = paper.get("id") or ""
+                            if not paper_id:
+                                continue
+                            results["papers"].append(
+                                {
+                                    "id": paper_id,
+                                    "title": _clean_text(paper.get("title") or item.get("title") or paper_id, 200),
+                                    "url": f"https://huggingface.co/papers/{paper_id}",
+                                    "arxiv_url": f"https://arxiv.org/abs/{paper_id}",
+                                    "summary": _clean_text(paper.get("summary") or "", 400),
+                                    "upvotes": paper.get("upvotes", 0),
+                                }
+                            )
+            except Exception:
+                pass
+
+    return results
+
+
 async def web_search(query: str, max_results: int = 5) -> list[dict]:
     """Search the web via DuckDuckGo HTML with Wikipedia fallback."""
     results = []

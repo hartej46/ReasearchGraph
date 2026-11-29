@@ -23,16 +23,16 @@ async def get_free_position(
 
     x = float(base_x)
     y = float(base_y)
-    max_x = float(base_x) + 900.0
+    max_x = float(base_x) + 1020.0
 
-    for _ in range(200):
-        overlaps = any(abs(x - ex) < 180.0 and abs(y - ey) < 120.0 for ex, ey in existing)
+    for _ in range(250):
+        overlaps = any(abs(x - ex) < 320.0 and abs(y - ey) < 210.0 for ex, ey in existing)
         if not overlaps:
             return x, y
-        x += 300.0
+        x += 340.0
         if x > max_x:
             x = float(base_x)
-            y += 180.0
+            y += 220.0
 
     return x, y
 
