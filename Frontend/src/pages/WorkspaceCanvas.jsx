@@ -58,6 +58,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
+import BrandMark from '../components/BrandMark';
 import ResearchNode from '../components/ResearchNode';
 import ActionModal from '../components/ActionModal';
 import EngineModal from '../components/EngineModal';
@@ -1666,7 +1667,8 @@ export default function WorkspaceCanvas() {
             className="rg-brand rg-brand-link"
             title={getStoredAuth().token ? 'Go to Your Workspaces' : 'ResearchGraph Home'}
           >
-            ResearchGraph
+            <BrandMark size={22} />
+            <span>ResearchGraph</span>
           </Link>
           <Link
             to="/dashboard"

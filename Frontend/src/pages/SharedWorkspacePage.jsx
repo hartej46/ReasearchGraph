@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CopyPlus, ExternalLink, GitBranch, History } from 'lucide-react';
+import BrandMark from '../components/BrandMark';
 import { getStoredAuth } from '../utils/auth';
 
 const API = import.meta.env.VITE_API_URL || '/api';
@@ -74,6 +75,12 @@ export default function SharedWorkspacePage() {
 
   return (
     <div style={{ maxWidth: '1040px', margin: '0 auto', padding: '32px 20px', fontFamily: 'Satoshi, sans-serif' }}>
+      <div style={{ marginBottom: '18px' }}>
+        <Link to={isLoggedIn ? '/dashboard' : '/'} className="rg-brand rg-brand-link">
+          <BrandMark size={24} />
+          <span>ResearchGraph</span>
+        </Link>
+      </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '24px', gap: '16px', flexWrap: 'wrap' }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>

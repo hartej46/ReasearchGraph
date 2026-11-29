@@ -14,6 +14,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import BrandMark from '../components/BrandMark';
 import EngineModal from '../components/EngineModal';
 import { PROVIDERS, getLLMConfig } from '../utils/llmConfig';
 import { clearStoredAuth, getStoredAuth } from '../utils/auth';
@@ -262,7 +263,8 @@ export default function DashboardPage() {
       <header className="rg-dash-nav">
         <div className="rg-dash-nav-inner">
           <Link to="/dashboard" className="rg-brand rg-brand-link">
-            ResearchGraph
+            <BrandMark size={24} />
+            <span>ResearchGraph</span>
           </Link>
 
           <div className="rg-dash-search-wrap">

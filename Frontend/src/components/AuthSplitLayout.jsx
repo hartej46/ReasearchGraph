@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, Moon, Sun } from 'lucide-react';
 import { AgentMascots } from './AgentMascots';
+import BrandMark from './BrandMark';
 import { useTheme } from '../utils/theme';
 
 export default function AuthSplitLayout({
@@ -52,7 +53,8 @@ export default function AuthSplitLayout({
 
         <div className="rg-auth-stage-top">
           <Link to="/" className="rg-brand rg-brand-link">
-            ResearchGraph
+            <BrandMark size={24} />
+            <span>ResearchGraph</span>
           </Link>
           <Link
             to="/"

@@ -14,33 +14,11 @@ import {
 } from 'lucide-react';
 import HeroGraphPreview from '../components/HeroGraphPreview';
 import FluidBackground from '../components/FluidBackground';
+import BrandMark from '../components/BrandMark';
 import { verifyAndSyncSession } from '../utils/auth';
 import { useTheme } from '../utils/theme';
 
 const API = import.meta.env.VITE_API_URL || '/api';
-
-function BrandMark() {
-  return (
-    <svg
-      width="22"
-      height="22"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className="rg-brand-mark"
-    >
-      <path
-        d="M6.5 7L17.5 6.5M6.5 7L10 17.5M17.5 6.5L10 17.5"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
-      <circle cx="6.5" cy="7" r="2.75" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.75" />
-      <circle cx="17.5" cy="6.5" r="2.75" fill="var(--accent-forest)" stroke="var(--accent-forest)" strokeWidth="1" />
-      <circle cx="10" cy="17.5" r="2.75" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.75" />
-    </svg>
-  );
-}
 
 export default function LandingPage() {
   const navigate = useNavigate();
