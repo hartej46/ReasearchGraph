@@ -18,6 +18,16 @@ _IMPORT_ALIASES = {
 }
 
 
+def resolve_scope_id(workspace_id: str, scope_node_id: str | None = None) -> str:
+    clean_ws = (workspace_id or "").strip()
+    clean_node = (scope_node_id or "").strip()
+    if not clean_node:
+        return clean_ws
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", clean_node):
+        raise ValueError("Invalid sandbox scope id")
+    return f"{clean_ws}__{clean_node}"
+
+
 def get_workspace_dir(workspace_id: str, create: bool = True) -> Path:
     clean_id = (workspace_id or "").strip()
     if (
@@ -69,11 +79,18 @@ def list_files(workspace_id: str) -> list[str]:
         if not item.is_file():
             continue
         rel = item.relative_to(base)
-        if "__pycache__" in rel.parts or item.suffix == ".pyc":
+        if "__pycache__" in rel.parts or ".venv" in rel.parts or item.suffix == ".pyc":
             continue
         files.append(rel.as_posix())
     files.sort()
     return files
+
+
+def _get_python_executable(base: Path) -> str:
+    venv_py = base / ".venv" / "bin" / "python"
+    if venv_py.exists():
+        return str(venv_py)
+    return sys.executable
 
 
 def read_file(workspace_id: str, rel_path: str) -> str:
@@ -113,10 +130,11 @@ def run_script(
         raise FileNotFoundError(f"Entry file not found: {entry_file}")
 
     rel_entry = target.relative_to(base).as_posix()
+    py_exec = _get_python_executable(base)
     started = time.perf_counter()
     try:
         proc = subprocess.run(
-            [sys.executable, rel_entry],
+            [py_exec, rel_entry],
             cwd=str(base),
             capture_output=True,
             text=True,
@@ -156,21 +174,53 @@ def _package_to_import_candidates(pkg_name: str) -> list[str]:
 
 
 def check_dependencies(workspace_id: str) -> dict:
-    _, req_path = _resolve_safe_path(workspace_id, "requirements.txt", create_root=True)
+    base, req_path = _resolve_safe_path(workspace_id, "requirements.txt", create_root=True)
     if not req_path.is_file():
-        return {"has_requirements": False, "installed": [], "missing": []}
+        return {"has_requirements": False, "installed": [], "missing": [], "venv": (base / ".venv" / "bin" / "python").exists()}
 
     installed: list[str] = []
     missing: list[str] = []
+    venv_py = base / ".venv" / "bin" / "python"
 
+    pkgs: list[str] = []
     for raw_line in req_path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw_line.split("#", 1)[0].strip()
         if not line or line.startswith("-"):
             continue
         pkg = re.split(r"[\[=<>!~;@\s]", line, maxsplit=1)[0].strip()
-        if not pkg:
-            continue
+        if pkg:
+            pkgs.append(pkg)
 
+    if venv_py.exists() and pkgs:
+        check_script = (
+            "import importlib.util, json, sys\n"
+            "mods = json.loads(sys.argv[1])\n"
+            "out = {k: any(importlib.util.find_spec(m) is not None for m in cands) for k, cands in mods.items()}\n"
+            "print(json.dumps(out))\n"
+        )
+        mapping = {p: _package_to_import_candidates(p) for p in pkgs}
+        try:
+            res = subprocess.run(
+                [str(venv_py), "-c", check_script, __import__("json").dumps(mapping)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                status_map = __import__("json").loads(res.stdout.strip().splitlines()[-1])
+                for p in pkgs:
+                    (installed if status_map.get(p) else missing).append(p)
+                return {
+                    "has_requirements": True,
+                    "installed": installed,
+                    "missing": missing,
+                    "venv": True,
+                }
+        except Exception:
+            pass
+
+    for pkg in pkgs:
         found = any(
             importlib.util.find_spec(mod) is not None
             for mod in _package_to_import_candidates(pkg)
@@ -184,4 +234,45 @@ def check_dependencies(workspace_id: str) -> dict:
         "has_requirements": True,
         "installed": installed,
         "missing": missing,
+        "venv": venv_py.exists(),
+    }
+
+
+def install_requirements(workspace_id: str, timeout: int = 90) -> dict:
+    """Create a sandbox .venv (sharing system site-packages) and install requirements.txt."""
+    base, req_path = _resolve_safe_path(workspace_id, "requirements.txt", create_root=True)
+    if not req_path.is_file():
+        raise FileNotFoundError("requirements.txt not found in sandbox")
+
+    venv_dir = base / ".venv"
+    venv_py = venv_dir / "bin" / "python"
+    if not venv_py.exists():
+        vproc = subprocess.run(
+            [sys.executable, "-m", "venv", "--system-site-packages", str(venv_dir)],
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+        if vproc.returncode != 0 or not venv_py.exists():
+            return {
+                "success": False,
+                "stdout": vproc.stdout,
+                "stderr": vproc.stderr or "Could not create sandbox virtual environment.",
+                "dependencies": check_dependencies(workspace_id),
+            }
+
+    pip_proc = subprocess.run(
+        [str(venv_py), "-m", "pip", "install", "-q", "-r", str(req_path)],
+        cwd=str(base),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return {
+        "success": pip_proc.returncode == 0,
+        "stdout": pip_proc.stdout,
+        "stderr": pip_proc.stderr,
+        "dependencies": check_dependencies(workspace_id),
     }
