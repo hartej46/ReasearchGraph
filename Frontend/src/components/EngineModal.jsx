@@ -207,6 +207,44 @@ export default function EngineModal({ onClose, onSaved }) {
             />
           </div>
 
+          {activeProvider.id === 'ollama' && (
+            <div className="rg-field">
+              <label htmlFor="rg-engine-base-url" className="rg-field-label">
+                Ollama Base URL
+              </label>
+              <input
+                id="rg-engine-base-url"
+                type="text"
+                className="rg-input rg-input-mono"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="http://localhost:11434 or https://xxxx.trycloudflare.com"
+                disabled={isTesting}
+              />
+              <div className="rg-engine-helper">
+                <p className="rg-engine-helper-label">
+                  Using the deployed site with your local Ollama? Run this in your terminal and paste the generated URL above:
+                </p>
+                <div className="rg-engine-code-row">
+                  <code className="rg-engine-code">{CLOUDFLARED_CMD}</code>
+                  <button
+                    type="button"
+                    className="rg-engine-copy-btn"
+                    onClick={handleCopyCloudflared}
+                    aria-label={copiedCmd ? 'Copied cloudflared command' : 'Copy cloudflared command'}
+                    title={copiedCmd ? 'Copied!' : 'Copy command'}
+                  >
+                    {copiedCmd ? (
+                      <Check size={13} strokeWidth={2} />
+                    ) : (
+                      <Copy size={13} strokeWidth={1.75} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {activeProvider.requiresKey && (
             <div className="rg-field">
               <label htmlFor="rg-engine-key" className="rg-field-label">
