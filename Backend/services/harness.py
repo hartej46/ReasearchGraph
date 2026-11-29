@@ -3,9 +3,17 @@ import uuid
 
 from core.llm import call_llm_json
 from core.ws import ws_manager
+from services import project_sandbox
 from services.agents import get_free_position
+from services.paper_scaffold import META_FILENAME, run_paper_autopilot
 from services.sandbox import run_general_experiment
-from services.tools import fetch_url, search_arxiv, search_github, web_search
+from services.tools import (
+    fetch_url,
+    search_arxiv,
+    search_github,
+    search_huggingface,
+    web_search,
+)
 
 ALLOWED_NODE_TYPES = {
     "paper",
@@ -20,26 +28,182 @@ ALLOWED_NODE_TYPES = {
 }
 
 READ_TOOLS = {
-    "fetch_url": fetch_url,
-    "search_arxiv": search_arxiv,
-    "search_github": search_github,
-    "web_search": web_search,
+    "fetch_url",
+    "search_arxiv",
+    "search_huggingface",
+    "search_github",
+    "web_search",
+    "get_node_context",
+    "list_sandbox_files",
+    "read_sandbox_file",
 }
 
 MUTATION_TOOLS = {
     "create_node",
     "update_node",
     "connect_nodes",
+    "update_edge_review",
     "delete_node",
     "delete_edge",
     "run_experiment",
+    "build_sandbox",
+    "write_sandbox_file",
+    "install_sandbox_deps",
+    "run_sandbox_script",
 }
+
+
+def _safe_json_loads(raw: str | None, fallback):
+    if not raw:
+        return fallback
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, type(fallback)) else fallback
+    except Exception:
+        return fallback
+
+
+def _resolve_ref_id(
+    workspace_id: str,
+    value: str | None,
+    db,
+    ref_map: dict[str, str] | None = None,
+) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    ref_key = raw[1:].strip() if raw.startswith("$") else raw
+    if ref_map:
+        if raw in ref_map:
+            return ref_map[raw]
+        if ref_key in ref_map:
+            return ref_map[ref_key]
+
+    with db.cursor() as cur:
+        if not raw.startswith("$"):
+            cur.execute(
+                "SELECT id FROM nodes WHERE id = %s AND workspace_id = %s",
+                (raw, workspace_id),
+            )
+            exact = cur.fetchone()
+            if exact is not None:
+                return exact["id"]
+
+        cur.execute(
+            "SELECT id, metadata_json FROM nodes WHERE workspace_id = %s ORDER BY created_at DESC LIMIT 120",
+            (workspace_id,),
+        )
+        for row in cur.fetchall():
+            meta = _safe_json_loads(row.get("metadata_json"), {})
+            if str(meta.get("ref") or "").strip() == ref_key:
+                return row["id"]
+
+    return raw
+
+
+def _collect_connected_context(workspace_id: str, node_id: str, db) -> dict:
+    with db.cursor() as cur:
+        cur.execute(
+            "SELECT id, type, title, url, content, tags_json, metadata_json, pos_x, pos_y FROM nodes WHERE id = %s AND workspace_id = %s",
+            (node_id, workspace_id),
+        )
+        node = cur.fetchone()
+        if node is None:
+            return {"error": f"Node '{node_id}' not found"}
+
+        cur.execute(
+            """
+            SELECT e.id AS edge_id, e.source_id, e.target_id, e.label,
+                   n.id AS peer_id, n.type AS peer_type, n.title AS peer_title,
+                   n.url AS peer_url, n.content AS peer_content, n.metadata_json AS peer_metadata
+            FROM edges e
+            JOIN nodes n
+              ON n.id = CASE WHEN e.target_id = %s THEN e.source_id ELSE e.target_id END
+            WHERE e.workspace_id = %s AND (e.target_id = %s OR e.source_id = %s)
+            """,
+            (node_id, workspace_id, node_id, node_id),
+        )
+        edges = cur.fetchall()
+
+    upstream = []
+    downstream = []
+    for row in edges:
+        item = {
+            "node_id": row["peer_id"],
+            "type": row["peer_type"],
+            "title": row["peer_title"],
+            "url": row.get("peer_url") or "",
+            "edge_label": row.get("label") or "relates_to",
+            "content": (row.get("peer_content") or "")[:1200],
+            "metadata": _safe_json_loads(row.get("peer_metadata"), {}),
+        }
+        if row["target_id"] == node_id:
+            upstream.append(item)
+        else:
+            downstream.append(item)
+
+    scope_id = project_sandbox.resolve_scope_id(workspace_id, node_id if node["type"] == "code" else None)
+    sandbox_files = []
+    try:
+        if project_sandbox.get_workspace_dir(scope_id, create=False).exists():
+            sandbox_files = [f for f in project_sandbox.list_files(scope_id) if f != META_FILENAME]
+    except Exception:
+        pass
+
+    return {
+        "node": {
+            "id": node["id"],
+            "type": node["type"],
+            "title": node["title"],
+            "url": node.get("url") or "",
+            "content": (node.get("content") or "")[:2000],
+            "tags": _safe_json_loads(node.get("tags_json"), []),
+            "metadata": _safe_json_loads(node.get("metadata_json"), {}),
+        },
+        "upstream_inputs": upstream,
+        "downstream_outputs": downstream,
+        "sandbox_files": sandbox_files,
+    }
+
+
+def _sync_upstream_context_file(workspace_id: str, sandbox_node_id: str | None, db) -> str:
+    scope_id = project_sandbox.resolve_scope_id(workspace_id, sandbox_node_id)
+    upstream_nodes = []
+    if sandbox_node_id:
+        ctx = _collect_connected_context(workspace_id, sandbox_node_id, db)
+        if "error" not in ctx:
+            upstream_nodes = ctx.get("upstream_inputs") or []
+    else:
+        with db.cursor() as cur:
+            cur.execute(
+                "SELECT id, type, title, url, content, metadata_json FROM nodes WHERE workspace_id = %s ORDER BY created_at DESC LIMIT 20",
+                (workspace_id,),
+            )
+            for row in cur.fetchall():
+                upstream_nodes.append(
+                    {
+                        "node_id": row["id"],
+                        "type": row["type"],
+                        "title": row["title"],
+                        "url": row.get("url") or "",
+                        "content": (row.get("content") or "")[:1000],
+                        "metadata": _safe_json_loads(row.get("metadata_json"), {}),
+                    }
+                )
+
+    payload = {
+        "workspace_id": workspace_id,
+        "sandbox_node_id": sandbox_node_id,
+        "upstream_nodes": upstream_nodes,
+    }
+    project_sandbox.write_file(scope_id, "upstream_context.json", json.dumps(payload, indent=2))
+    return scope_id
 
 
 def _snapshot_graph(workspace_id: str, db) -> dict:
     with db.cursor() as cur:
         cur.execute(
-            "SELECT id, type, title, url, content, tags_json FROM nodes WHERE workspace_id = %s ORDER BY created_at ASC",
+            "SELECT id, type, title, url, content, tags_json, metadata_json FROM nodes WHERE workspace_id = %s ORDER BY created_at ASC",
             (workspace_id,),
         )
         nodes = [dict(r) for r in cur.fetchall()]
@@ -55,22 +219,33 @@ def _snapshot_graph(workspace_id: str, db) -> dict:
             "type": n["type"],
             "title": n["title"],
             "url": n.get("url") or "",
-            "content": (n.get("content") or "")[:400],
+            "content": (n.get("content") or "")[:450],
+            "tags": n.get("tags_json") or "[]",
+            "metadata": (n.get("metadata_json") or "{}")[:350],
         }
         for n in nodes
     ]
-    return {"nodes": compact_nodes, "edges": edges}
+    sandbox_files = []
+    try:
+        ws_dir = project_sandbox.get_workspace_dir(workspace_id, create=False)
+        if ws_dir.exists():
+            sandbox_files = [f for f in project_sandbox.list_files(workspace_id) if f != META_FILENAME]
+    except Exception:
+        pass
+    return {"nodes": compact_nodes, "edges": edges, "sandbox_files": sandbox_files}
 
 
 def _format_action_label(tool: str, args: dict) -> str:
     if tool == "create_node":
-        ntype = args.get("type", "note").upper()
+        ntype = str(args.get("type") or "note").upper()
         title = args.get("title", "Untitled")
         return f"[CREATE {ntype}] {title}"
     if tool == "update_node":
-        return f"[UPDATE NODE] {args.get('node_id', '')[:8]} — {args.get('title') or 'Edit content/note'}"
+        return f"[UPDATE NODE] {str(args.get('node_id') or '')[:12]} — {args.get('title') or 'Edit content/note'}"
     if tool == "connect_nodes":
-        return f"[CONNECT] {args.get('source_id', '')[:6]} --({args.get('label', 'relates_to')})--> {args.get('target_id', '')[:6]}"
+        return f"[CONNECT] {str(args.get('source_id') or '')[:10]} --({args.get('label', 'relates_to')})--> {str(args.get('target_id') or '')[:10]}"
+    if tool == "update_edge_review":
+        return f"[REVIEW LINK] {args.get('label', 'relates_to')}"
     if tool == "delete_node":
         return f"[DELETE NODE] {args.get('node_id', '')}"
     if tool == "delete_edge":
@@ -78,6 +253,14 @@ def _format_action_label(tool: str, args: dict) -> str:
     if tool == "run_experiment":
         goal_text = str(args.get("goal") or "Workspace sandbox experiment").strip()
         return f"[RUN EXPERIMENT] {goal_text[:100]}"
+    if tool == "build_sandbox":
+        return f"[BUILD SANDBOX] {str(args.get('goal') or args.get('paper_node_id') or 'Paper reproduction')[:90]}"
+    if tool == "write_sandbox_file":
+        return f"[WRITE FILE] {args.get('path', 'main.py')}"
+    if tool == "install_sandbox_deps":
+        return "[INSTALL DEPS] requirements.txt"
+    if tool == "run_sandbox_script":
+        return f"[RUN SCRIPT] {args.get('entry_file', 'main.py')}"
     return f"[{tool.upper()}]"
 
 
@@ -87,8 +270,9 @@ async def execute_harness_action(
     db,
     llm_config: dict | None = None,
     verifier_config: dict | None = None,
+    ref_map: dict[str, str] | None = None,
 ) -> dict:
-    """Execute a validated JSON canvas mutation action against PostgreSQL."""
+    """Execute a validated JSON canvas or sandbox mutation action against PostgreSQL."""
     tool = payload.get("tool")
     args = payload.get("args") or {}
     if tool not in MUTATION_TOOLS:
@@ -103,13 +287,49 @@ async def execute_harness_action(
         url = str(args.get("url") or "").strip()
         content = str(args.get("content") or "").strip()
         tags = args.get("tags") if isinstance(args.get("tags"), list) else []
-        pos_x, pos_y = await get_free_position(workspace_id, 140, 140, db)
+        ref_name = str(args.get("ref") or "").strip().lstrip("$")
 
+        raw_connect_to = args.get("connect_to_id")
+        connect_to = _resolve_ref_id(workspace_id, raw_connect_to, db, ref_map=ref_map) if raw_connect_to else ""
+
+        metadata = {}
+        if isinstance(args.get("metadata"), dict):
+            metadata.update(args["metadata"])
+        if isinstance(args.get("parameters"), dict):
+            metadata["parameters"] = args["parameters"]
+        if ref_name:
+            metadata["ref"] = ref_name
+        if node_type == "code":
+            metadata.setdefault("sandbox_node_id", node_id)
+
+        base_x, base_y = 140.0, 140.0
         with db.cursor() as cur:
+            parent_row = None
+            if connect_to:
+                cur.execute(
+                    "SELECT id, type, title, url, content, metadata_json, pos_x, pos_y FROM nodes WHERE id = %s AND workspace_id = %s",
+                    (connect_to, workspace_id),
+                )
+                parent_row = cur.fetchone()
+                if parent_row is not None:
+                    base_x = float(parent_row.get("pos_x") or 140.0) + 340.0
+                    base_y = float(parent_row.get("pos_y") or 140.0)
+                    metadata["inputs_from"] = [
+                        {
+                            "node_id": parent_row["id"],
+                            "type": parent_row["type"],
+                            "title": parent_row["title"],
+                            "url": parent_row.get("url") or "",
+                            "edge_label": str(args.get("edge_label") or "relates_to"),
+                            "parameters": _safe_json_loads(parent_row.get("metadata_json"), {}).get("parameters", {}),
+                        }
+                    ]
+
+            pos_x, pos_y = await get_free_position(workspace_id, base_x, base_y, db)
             cur.execute(
                 """
-                INSERT INTO nodes (id, workspace_id, type, title, url, content, tags_json, pos_x, pos_y)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO nodes (id, workspace_id, type, title, url, content, metadata_json, tags_json, pos_x, pos_y)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     node_id,
@@ -118,42 +338,48 @@ async def execute_harness_action(
                     title,
                     url,
                     content,
+                    json.dumps(metadata),
                     json.dumps(tags),
                     pos_x,
                     pos_y,
                 ),
             )
 
-            connect_to = args.get("connect_to_id")
-            if connect_to:
+            if parent_row is not None:
                 cur.execute(
-                    "SELECT id FROM nodes WHERE id = %s AND workspace_id = %s",
-                    (connect_to, workspace_id),
+                    """
+                    INSERT INTO edges (id, workspace_id, source_id, target_id, label, is_ai_suggested, status)
+                    VALUES (%s, %s, %s, %s, %s, TRUE, 'accepted')
+                    """,
+                    (
+                        uuid.uuid4().hex,
+                        workspace_id,
+                        connect_to,
+                        node_id,
+                        str(args.get("edge_label") or "relates_to"),
+                    ),
                 )
-                if cur.fetchone() is not None:
-                    cur.execute(
-                        """
-                        INSERT INTO edges (id, workspace_id, source_id, target_id, label, is_ai_suggested, status)
-                        VALUES (%s, %s, %s, %s, %s, TRUE, 'accepted')
-                        """,
-                        (
-                            uuid.uuid4().hex,
-                            workspace_id,
-                            connect_to,
-                            node_id,
-                            str(args.get("edge_label") or "relates_to"),
-                        ),
-                    )
         db.commit()
-        return {"tool": tool, "node_id": node_id, "title": title}
+
+        if ref_map is not None and ref_name:
+            ref_map[ref_name] = node_id
+            ref_map[f"${ref_name}"] = node_id
+
+        if node_type == "code":
+            try:
+                _sync_upstream_context_file(workspace_id, node_id, db)
+            except Exception:
+                pass
+
+        return {"tool": tool, "node_id": node_id, "title": title, "ref": ref_name or None, "connected_to": connect_to or None}
 
     if tool == "update_node":
-        node_id = str(args.get("node_id") or "").strip()
+        node_id = _resolve_ref_id(workspace_id, args.get("node_id"), db, ref_map=ref_map)
         if not node_id:
             raise ValueError("node_id is required for update_node")
         with db.cursor() as cur:
             cur.execute(
-                "SELECT title, url, content, tags_json FROM nodes WHERE id = %s AND workspace_id = %s",
+                "SELECT title, url, content, tags_json, metadata_json FROM nodes WHERE id = %s AND workspace_id = %s",
                 (node_id, workspace_id),
             )
             existing = cur.fetchone()
@@ -174,31 +400,36 @@ async def execute_harness_action(
                 if isinstance(args.get("tags"), list)
                 else existing["tags_json"]
             )
+            meta = _safe_json_loads(existing.get("metadata_json"), {})
+            if isinstance(args.get("parameters"), dict):
+                merged_params = dict(meta.get("parameters") or {})
+                merged_params.update(args["parameters"])
+                meta["parameters"] = merged_params
             cur.execute(
                 """
                 UPDATE nodes
-                SET title = %s, url = %s, content = %s, tags_json = %s
+                SET title = %s, url = %s, content = %s, tags_json = %s, metadata_json = %s
                 WHERE id = %s AND workspace_id = %s
                 """,
-                (new_title, new_url, new_content, new_tags, node_id, workspace_id),
+                (new_title, new_url, new_content, new_tags, json.dumps(meta), node_id, workspace_id),
             )
         db.commit()
         return {"tool": tool, "node_id": node_id}
 
     if tool == "connect_nodes":
-        src = str(args.get("source_id") or "").strip()
-        tgt = str(args.get("target_id") or "").strip()
-        label = str(args.get("label") or "relates_to").strip()
+        src = _resolve_ref_id(workspace_id, args.get("source_id"), db, ref_map=ref_map)
+        tgt = _resolve_ref_id(workspace_id, args.get("target_id"), db, ref_map=ref_map)
+        label = str(args.get("label") or "relates_to").strip()[:80]
         if not src or not tgt:
             raise ValueError("source_id and target_id are required")
         edge_id = uuid.uuid4().hex
         with db.cursor() as cur:
             cur.execute(
-                "SELECT id FROM nodes WHERE workspace_id = %s AND id IN (%s, %s)",
+                "SELECT id, type, title, url, metadata_json FROM nodes WHERE workspace_id = %s AND id IN (%s, %s)",
                 (workspace_id, src, tgt),
             )
-            found = {r["id"] for r in cur.fetchall()}
-            if src not in found or tgt not in found:
+            found_rows = {r["id"]: r for r in cur.fetchall()}
+            if src not in found_rows or tgt not in found_rows:
                 raise ValueError("One or both nodes do not exist in this workspace")
             cur.execute(
                 """
@@ -207,11 +438,57 @@ async def execute_harness_action(
                 """,
                 (edge_id, workspace_id, src, tgt, label),
             )
+            # Propagate upstream summary metadata into downstream node
+            src_row = found_rows[src]
+            tgt_row = found_rows[tgt]
+            tgt_meta = _safe_json_loads(tgt_row.get("metadata_json"), {})
+            inputs_from = list(tgt_meta.get("inputs_from") or [])
+            if not any(item.get("node_id") == src for item in inputs_from if isinstance(item, dict)):
+                inputs_from.append(
+                    {
+                        "node_id": src,
+                        "type": src_row["type"],
+                        "title": src_row["title"],
+                        "url": src_row.get("url") or "",
+                        "edge_label": label,
+                        "parameters": _safe_json_loads(src_row.get("metadata_json"), {}).get("parameters", {}),
+                    }
+                )
+            tgt_meta["inputs_from"] = inputs_from
+            cur.execute(
+                "UPDATE nodes SET metadata_json = %s WHERE id = %s AND workspace_id = %s",
+                (json.dumps(tgt_meta), tgt, workspace_id),
+            )
         db.commit()
-        return {"tool": tool, "edge_id": edge_id}
+        if found_rows[tgt]["type"] == "code":
+            try:
+                _sync_upstream_context_file(workspace_id, tgt, db)
+            except Exception:
+                pass
+        return {"tool": tool, "edge_id": edge_id, "source_id": src, "target_id": tgt}
+
+    if tool == "update_edge_review":
+        edge_id = str(args.get("edge_id") or "").strip()
+        label = str(args.get("label") or "relates_to").strip()[:80]
+        if not edge_id:
+            raise ValueError("edge_id is required for update_edge_review")
+        with db.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE edges
+                SET label = %s, is_ai_suggested = TRUE, status = 'accepted'
+                WHERE id = %s AND workspace_id = %s
+                RETURNING id
+                """,
+                (label, edge_id, workspace_id),
+            )
+            if cur.fetchone() is None:
+                raise ValueError(f"Edge '{edge_id}' not found")
+        db.commit()
+        return {"tool": tool, "edge_id": edge_id, "label": label}
 
     if tool == "delete_node":
-        node_id = str(args.get("node_id") or "").strip()
+        node_id = _resolve_ref_id(workspace_id, args.get("node_id"), db, ref_map=ref_map)
         with db.cursor() as cur:
             cur.execute(
                 "DELETE FROM nodes WHERE id = %s AND workspace_id = %s",
@@ -250,19 +527,140 @@ async def execute_harness_action(
             "output": exp_res.get("output"),
         }
 
+    if tool == "build_sandbox":
+        paper_node_id = _resolve_ref_id(workspace_id, args.get("paper_node_id"), db, ref_map=ref_map)
+        if not paper_node_id:
+            with db.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM nodes WHERE workspace_id = %s AND type = 'paper' ORDER BY created_at DESC LIMIT 1",
+                    (workspace_id,),
+                )
+                row = cur.fetchone()
+                if row:
+                    paper_node_id = row["id"]
+        if not paper_node_id:
+            raise ValueError("No paper node found in workspace for build_sandbox")
+        auto_res = await run_paper_autopilot(
+            workspace_id,
+            paper_node_id,
+            db,
+            llm_config=llm_config,
+        )
+        code_node_id = auto_res.get("code_node_id")
+        if code_node_id:
+            if ref_map is not None:
+                ref_name = str(args.get("ref") or "sandbox_1").strip().lstrip("$")
+                ref_map[ref_name] = code_node_id
+                ref_map[f"${ref_name}"] = code_node_id
+            try:
+                _sync_upstream_context_file(workspace_id, code_node_id, db)
+            except Exception:
+                pass
+        return {
+            "tool": tool,
+            "node_id": code_node_id,
+            "code_node_id": code_node_id,
+            "result_node_id": auto_res.get("result_node_id"),
+            "queued_suggestions": auto_res.get("queued_suggestions", 0),
+            "verification": (auto_res.get("scaffold") or {}).get("verification"),
+            "files": (auto_res.get("scaffold") or {}).get("files"),
+        }
+
+    if tool == "write_sandbox_file":
+        raw_sid = args.get("sandbox_node_id")
+        sandbox_node_id = _resolve_ref_id(workspace_id, raw_sid, db, ref_map=ref_map) if raw_sid else None
+        rel_path = str(args.get("path") or "").strip()
+        content = str(args.get("content") or "")
+        if not rel_path:
+            raise ValueError("path is required for write_sandbox_file")
+        scope_id = project_sandbox.resolve_scope_id(workspace_id, sandbox_node_id)
+        written = project_sandbox.write_file(scope_id, rel_path, content)
+        _sync_upstream_context_file(workspace_id, sandbox_node_id, db)
+        return {
+            "tool": tool,
+            "sandbox_node_id": sandbox_node_id,
+            "files": project_sandbox.list_files(scope_id),
+            **written,
+        }
+
+    if tool == "install_sandbox_deps":
+        raw_sid = args.get("sandbox_node_id")
+        sandbox_node_id = _resolve_ref_id(workspace_id, raw_sid, db, ref_map=ref_map) if raw_sid else None
+        scope_id = project_sandbox.resolve_scope_id(workspace_id, sandbox_node_id)
+        return {"tool": tool, "sandbox_node_id": sandbox_node_id, **project_sandbox.install_requirements(scope_id)}
+
+    if tool == "run_sandbox_script":
+        raw_sid = args.get("sandbox_node_id")
+        sandbox_node_id = _resolve_ref_id(workspace_id, raw_sid, db, ref_map=ref_map) if raw_sid else None
+        entry_file = str(args.get("entry_file") or "main.py").strip() or "main.py"
+        scope_id = _sync_upstream_context_file(workspace_id, sandbox_node_id, db)
+        run_res = project_sandbox.run_script(scope_id, entry_file=entry_file, timeout=30)
+        if sandbox_node_id:
+            with db.cursor() as cur:
+                cur.execute(
+                    "SELECT metadata_json FROM nodes WHERE id = %s AND workspace_id = %s",
+                    (sandbox_node_id, workspace_id),
+                )
+                row = cur.fetchone()
+                if row is not None:
+                    meta = _safe_json_loads(row.get("metadata_json"), {})
+                    meta["exit_code"] = run_res.get("exit_code")
+                    meta["last_stdout"] = (run_res.get("stdout") or "")[-1000:]
+                    meta["last_stderr"] = (run_res.get("stderr") or "")[-800:]
+                    cur.execute(
+                        "UPDATE nodes SET metadata_json = %s WHERE id = %s AND workspace_id = %s",
+                        (json.dumps(meta), sandbox_node_id, workspace_id),
+                    )
+            db.commit()
+        return {
+            "tool": tool,
+            "sandbox_node_id": sandbox_node_id,
+            "entry_file": entry_file,
+            "exit_code": run_res.get("exit_code"),
+            "duration_ms": run_res.get("duration_ms"),
+            "stdout": (run_res.get("stdout") or "")[-2500:],
+            "stderr": (run_res.get("stderr") or "")[-1500:],
+        }
+
     raise ValueError(f"Unhandled tool: {tool}")
 
 
-async def _run_read_tool(tool_name: str, args: dict) -> dict:
+async def _run_read_tool(
+    workspace_id: str,
+    tool_name: str,
+    args: dict,
+    db,
+    ref_map: dict[str, str] | None = None,
+) -> dict:
     try:
         if tool_name == "fetch_url":
             return await fetch_url(str(args.get("url") or ""))
         if tool_name == "search_arxiv":
             return {"results": await search_arxiv(str(args.get("query") or ""), max_results=4)}
+        if tool_name == "search_huggingface":
+            return await search_huggingface(
+                str(args.get("query") or ""),
+                kind=str(args.get("kind") or "all"),
+                max_results=4,
+            )
         if tool_name == "search_github":
             return {"results": await search_github(str(args.get("query") or ""), max_results=4)}
         if tool_name == "web_search":
             return {"results": await web_search(str(args.get("query") or ""), max_results=4)}
+        if tool_name == "get_node_context":
+            nid = _resolve_ref_id(workspace_id, args.get("node_id"), db, ref_map=ref_map)
+            return _collect_connected_context(workspace_id, nid, db)
+        if tool_name == "list_sandbox_files":
+            raw_sid = args.get("sandbox_node_id")
+            sid = _resolve_ref_id(workspace_id, raw_sid, db, ref_map=ref_map) if raw_sid else None
+            scope_id = project_sandbox.resolve_scope_id(workspace_id, sid)
+            return {"sandbox_node_id": sid, "files": project_sandbox.list_files(scope_id)}
+        if tool_name == "read_sandbox_file":
+            raw_sid = args.get("sandbox_node_id")
+            sid = _resolve_ref_id(workspace_id, raw_sid, db, ref_map=ref_map) if raw_sid else None
+            path = str(args.get("path") or "main.py").strip()
+            scope_id = project_sandbox.resolve_scope_id(workspace_id, sid)
+            return {"sandbox_node_id": sid, "path": path, "content": project_sandbox.read_file(scope_id, path)[:5000]}
         return {"error": f"Unknown read tool '{tool_name}'"}
     except Exception as exc:
         return {"error": str(exc)}
@@ -275,15 +673,20 @@ async def run_agent_harness(
     llm_config: dict | None = None,
     auto_approve: bool = False,
     verifier_config: dict | None = None,
+    selected_node_id: str | None = None,
 ) -> dict:
     """
-    Structured JSON Agent Harness:
-    1. Reads current workspace graph.
-    2. Loops up to 3 steps allowing the LLM to invoke internet/read tools
-       (fetch_url, search_arxiv, search_github, web_search).
-    3. Collects proposed canvas/experiment mutations (create_node, update_node,
-       connect_nodes, delete_node, delete_edge, run_experiment) and either queues
-       them for user Accept/Reject or executes them immediately if auto_approve=True.
+    Autonomous Antigravity-style ReAct Agent Harness:
+    1. Inspects workspace graph + connected upstream/downstream node contexts + sandbox files.
+    2. Loops up to 8 steps with real research & sandbox tools:
+       - Always executes read/internet/inspection tools (`search_arxiv`, `search_huggingface`,
+         `search_github`, `fetch_url`, `web_search`, `get_node_context`, `list_sandbox_files`,
+         `read_sandbox_file`).
+       - When `auto_approve=True`, executes mutations/sandbox writes/runs immediately, captures
+         real exit_code/stdout/stderr/node_ids, fixes errors, verifies, connects downstream nodes
+         with `$ref`, and replies with verified observations.
+       - When `auto_approve=False`, finishes discovery first and queues `$ref`-connected actions
+         chronologically for human review / Approve All.
     """
     cleaned_goal = (goal or "").strip()
     if not cleaned_goal:
@@ -291,62 +694,104 @@ async def run_agent_harness(
 
     with db.cursor() as cur:
         cur.execute("UPDATE agents SET status = 'working' WHERE id = 'agent_planner'")
+        cur.execute(
+            """
+            INSERT INTO agent_logs (workspace_id, agent_id, node_id, action, reasoning, approval_status)
+            VALUES (%s, 'agent_planner', %s, %s, %s, 'auto')
+            """,
+            (workspace_id, selected_node_id, "[USER CHAT]", cleaned_goal),
+        )
     db.commit()
 
     tool_observations = []
     proposed_actions = []
+    queued_logs = []
+    executed = []
+    ref_map: dict[str, str] = {}
     final_thought = ""
+    final_reply = ""
 
-    system_prompt = """You are the ResearchGraph Agent Harness.
-You act like a research collaborator on a node-graph canvas and have access to internet tools + canvas mutation tools.
+    system_prompt = """You are the ResearchGraph Autonomous Research Agent (working like an Antigravity IDE + research engineer).
+You collaborate with the researcher on an interactive node-graph canvas + multi-file Python sandbox.
 You MUST reply ONLY with valid JSON matching this exact schema:
 {
-  "thought": "Brief 1-sentence reasoning",
+  "thought": "Brief 1-sentence internal reasoning",
+  "reply": "Clear, helpful 1-4 sentence response summarizing verified findings or proposed changes",
   "read_tools": [
-    {"tool": "fetch_url|search_arxiv|search_github|web_search", "args": {"url": "..." } or {"query": "..."}}
+    {"tool": "fetch_url|search_arxiv|search_huggingface|search_github|web_search|get_node_context|list_sandbox_files|read_sandbox_file", "args": {...}}
   ],
   "proposed_actions": [
     {
-      "tool": "create_node|update_node|connect_nodes|delete_node|delete_edge|run_experiment",
+      "tool": "create_node|update_node|connect_nodes|delete_node|delete_edge|build_sandbox|write_sandbox_file|install_sandbox_deps|run_sandbox_script|run_experiment",
       "args": { ... },
-      "reason": "Why this action helps the user's goal"
+      "reason": "Why this action helps the researcher's request"
     }
   ],
-  "done": true
+  "done": false
 }
 
 Tool argument schemas:
-- Read tools (execute immediately so you can see results on the next step):
-  - fetch_url: {"url": "https://arxiv.org/... or https://github.com/... or any https://..."}
+- Read/Inspection tools (execute immediately; results appear in TOOL OBSERVATIONS on your next step):
+  - fetch_url: {"url": "https://arxiv.org/... or https://github.com/... or https://huggingface.co/..."}
   - search_arxiv: {"query": "search keywords"}
+  - search_huggingface: {"query": "keywords", "kind": "all|models|datasets|papers"}
   - search_github: {"query": "search keywords"}
   - web_search: {"query": "search keywords"}
-- Canvas mutation tools (require user Accept/Reject unless auto-approved):
-  - create_node: {"type": "paper|question|dataset|code|note|experiment|result|error_fix", "title": "...", "url": "...", "content": "...", "tags": ["..."], "connect_to_id": "optional existing node id", "edge_label": "optional label"}
-  - update_node: {"node_id": "existing node id", "title": "optional", "content": "optional full replace", "append_note": "optional note to append", "tags": ["optional"]}
-  - connect_nodes: {"source_id": "node id", "target_id": "node id", "label": "e.g. cites, uses_dataset, answers"}
-  - delete_node: {"node_id": "existing node id"}
+  - get_node_context: {"node_id": "existing node id or $ref"} (returns node details, parameters, upstream inputs, downstream outputs, sandbox files)
+  - list_sandbox_files: {"sandbox_node_id": "optional code node id or $ref"}
+  - read_sandbox_file: {"path": "main.py", "sandbox_node_id": "optional code node id or $ref"}
+
+- Canvas & Sandbox mutation tools:
+  - create_node: {"ref": "optional symbolic id e.g. paper_1", "type": "paper|question|dataset|code|note|experiment|result|error_fix", "title": "...", "url": "...", "content": "...", "parameters": {"optional": "value"}, "tags": ["..."], "connect_to_id": "optional existing id or $paper_1", "edge_label": "cites|uses_dataset|reference_repo|implements|reproduces|relates_to"}
+  - update_node: {"node_id": "existing id or $ref", "title": "optional", "url": "optional", "content": "optional", "append_note": "optional note", "parameters": {"optional": "kv"}, "tags": ["optional"]}
+  - connect_nodes: {"source_id": "id or $ref", "target_id": "id or $ref", "label": "e.g. cites, uses_dataset, reference_repo, implements, produced"}
+  - delete_node: {"node_id": "existing id or $ref"}
   - delete_edge: {"edge_id": "existing edge id"}
-  - run_experiment: {"goal": "concise description of the Python experiment or benchmark to execute in the isolated sandbox"}
+  - build_sandbox: {"paper_node_id": "existing paper node id or $paper_1", "ref": "optional symbolic id e.g. sandbox_1", "goal": "optional reproduction focus"}
+  - write_sandbox_file: {"path": "e.g. main.py", "content": "full python/text file content", "sandbox_node_id": "optional code node id or $sandbox_1"}
+  - install_sandbox_deps: {"sandbox_node_id": "optional code node id or $sandbox_1"}
+  - run_sandbox_script: {"entry_file": "main.py", "sandbox_node_id": "optional code node id or $sandbox_1"}
+  - run_experiment: {"goal": "concise benchmark or script goal"}
 
-Rules:
-- If the user mentions a paper, repo, topic, or URL you haven't fetched yet, call read_tools first with "done": false and "proposed_actions": [].
-- Use run_experiment when the user wants to run, test, benchmark, or reproduce an experiment in the Python sandbox.
-- Once you have the facts, propose concrete canvas mutations in "proposed_actions" and set "done": true.
-- Never invent fake node IDs; only reference IDs present in the Workspace Graph."""
+CRITICAL AGENT RULES:
+1. When the researcher asks to analyze a paper, find related work/datasets/code, and reproduce it:
+   - FIRST use `read_tools` (`search_arxiv`, `search_huggingface`, `search_github`, `fetch_url`) to gather real titles, URLs, abstracts, datasets, and repos before creating nodes!
+   - Create the main paper node with `"ref": "paper_1"` if it does not already exist on the canvas, and ALWAYS connect every related paper, Hugging Face dataset/model (`type: "dataset"` or `"code"`), GitHub repo (`type: "code"`), and sandbox node back to `"connect_to_id": "$paper_1"` (or the existing paper's `node_id`) so the graph is properly wired and data flows downstream!
+   - Include `"parameters"` when relevant so downstream nodes & sandboxes automatically receive `upstream_context.json`.
+   - Call `build_sandbox` with `"paper_node_id": "$paper_1"` (or existing paper `node_id`) and `"ref": "sandbox_1"` to generate a runnable multi-file reproduction project.
+2. When Auto-apply is active (`auto_approve=true` in observations) and you build/edit/run sandbox code:
+   - Inspect tool outputs! If `run_sandbox_script` or `build_sandbox` has a non-zero `exit_code` or missing feature, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` to fix the code, and call `run_sandbox_script` again to verify `exit_code == 0`.
+   - Never claim you verified or ran code unless a tool observation confirms `exit_code == 0`.
+   - Once verified, create/update a connected `result` node (`connect_to_id: "$sandbox_1"` or code node id) with the observed metrics and set `"done": true`.
+3. Never invent fake existing node IDs; for nodes created in the same batch or earlier steps, reference them using `"$<ref>"`."""
 
+    max_steps = 8 if auto_approve else 5
     try:
-        for _step in range(3):
+        for _step in range(max_steps):
             graph = _snapshot_graph(workspace_id, db)
             obs_block = (
-                json.dumps(tool_observations, indent=2)
+                json.dumps(tool_observations[-12:], indent=2)
                 if tool_observations
                 else "None yet."
             )
+            sel_block = (
+                f"CURRENTLY SELECTED NODE ID BY USER: {selected_node_id}\n\n"
+                if selected_node_id
+                else ""
+            )
+            ref_block = (
+                f"SYMBOLIC REF MAP SO FAR: {json.dumps(ref_map)}\n"
+                if ref_map
+                else ""
+            )
             prompt = (
-                f"USER GOAL:\n{cleaned_goal}\n\n"
+                f"EXECUTION MODE: {'auto_approve=true (mutations execute immediately and return tool outputs!)' if auto_approve else 'auto_approve=false (read_tools execute immediately; proposed_actions queue for human Approve / Approve All)'}\n"
+                f"STEP: {_step + 1}/{max_steps}\n"
+                f"RESEARCHER MESSAGE:\n{cleaned_goal}\n\n"
+                f"{sel_block}"
+                f"{ref_block}"
                 f"CURRENT WORKSPACE GRAPH:\n{json.dumps(graph, indent=2)}\n\n"
-                f"INTERNET TOOL OBSERVATIONS SO FAR:\n{obs_block}\n\n"
+                f"TOOL OBSERVATIONS SO FAR:\n{obs_block}\n\n"
                 f"Return your next JSON response."
             )
             reply = await call_llm_json(
@@ -355,25 +800,28 @@ Rules:
                 config=llm_config,
             )
             final_thought = str(reply.get("thought") or "").strip()
+            final_reply = str(reply.get("reply") or final_thought or "").strip()
 
+            ran_any_tool = False
             read_calls = reply.get("read_tools") or []
             if isinstance(read_calls, list) and read_calls:
-                for idx_c, call in enumerate(read_calls[:3]):
+                for idx_c, call in enumerate(read_calls[:4]):
                     t_name = str(call.get("tool") or "").strip()
                     t_args = call.get("args") or {}
                     if t_name in READ_TOOLS:
+                        ran_any_tool = True
                         await ws_manager.broadcast(
                             workspace_id,
                             {
                                 "event": "cursor_move",
                                 "agent_id": "agent_planner",
-                                "agent_name": "Harness Agent",
+                                "agent_name": "Research Assistant",
                                 "x": 180.0 + idx_c * 140.0,
                                 "y": 140.0,
-                                "label": f"Internet: {t_name}",
+                                "label": f"Tool: {t_name}",
                             },
                         )
-                        res = await _run_read_tool(t_name, t_args)
+                        res = await _run_read_tool(workspace_id, t_name, t_args, db, ref_map=ref_map)
                         tool_observations.append(
                             {"tool": t_name, "args": t_args, "output": res}
                         )
@@ -385,57 +833,75 @@ Rules:
                                 """,
                                 (
                                     workspace_id,
-                                    f"[INTERNET: {t_name}] {json.dumps(t_args)[:120]}",
-                                    final_thought or "Fetched external context from the internet.",
+                                    f"[TOOL: {t_name}] {json.dumps(t_args)[:120]}",
+                                    final_thought or "Gathered external/workspace context.",
                                 ),
                             )
                         db.commit()
 
             actions = reply.get("proposed_actions") or []
-            if isinstance(actions, list) and actions:
-                for act in actions:
-                    if str(act.get("tool") or "") in MUTATION_TOOLS:
-                        proposed_actions.append(act)
-
-            if reply.get("done") or proposed_actions or not read_calls:
-                break
-
-        queued_logs = []
-        executed = []
-        for act in proposed_actions:
-            tool_name = str(act.get("tool"))
-            args = act.get("args") or {}
-            reason = str(act.get("reason") or final_thought or "Proposed by Agent Harness.")
-            action_label = _format_action_label(tool_name, args)
-            payload = {"tool": tool_name, "args": args}
+            valid_actions = [
+                act for act in actions
+                if isinstance(act, dict) and str(act.get("tool") or "") in MUTATION_TOOLS
+            ] if isinstance(actions, list) else []
 
             if auto_approve:
-                res = await execute_harness_action(
-                    workspace_id,
-                    payload,
-                    db,
-                    llm_config=llm_config,
-                    verifier_config=verifier_config,
-                )
-                executed.append(res)
-                with db.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO agent_logs (workspace_id, agent_id, node_id, action, reasoning, payload_json, approval_status)
-                        VALUES (%s, 'agent_planner', %s, %s, %s, %s, 'approved')
-                        RETURNING id
-                        """,
-                        (
+                for act in valid_actions:
+                    ran_any_tool = True
+                    tool_name = str(act.get("tool"))
+                    args = act.get("args") or {}
+                    reason = str(act.get("reason") or final_thought or "Executed by Research Assistant.")
+                    action_label = _format_action_label(tool_name, args)
+                    payload = {"tool": tool_name, "args": args}
+                    try:
+                        res = await execute_harness_action(
                             workspace_id,
-                            res.get("node_id"),
-                            action_label,
-                            reason,
-                            json.dumps(payload),
-                        ),
+                            payload,
+                            db,
+                            llm_config=llm_config,
+                            verifier_config=verifier_config,
+                            ref_map=ref_map,
+                        )
+                    except Exception as act_exc:
+                        res = {"tool": tool_name, "error": str(act_exc)}
+                    executed.append(res)
+                    tool_observations.append(
+                        {"tool": tool_name, "args": args, "output": res}
                     )
-                    log_id = cur.fetchone()["id"]
-                queued_logs.append({"id": log_id, "status": "approved", "action": action_label})
+                    with db.cursor() as cur:
+                        cur.execute(
+                            """
+                            INSERT INTO agent_logs (workspace_id, agent_id, node_id, action, reasoning, payload_json, approval_status)
+                            VALUES (%s, 'agent_planner', %s, %s, %s, %s, 'approved')
+                            RETURNING id
+                            """,
+                            (
+                                workspace_id,
+                                res.get("node_id"),
+                                action_label,
+                                reason,
+                                json.dumps(payload),
+                            ),
+                        )
+                        log_id = cur.fetchone()["id"]
+                    db.commit()
+                    queued_logs.append({"id": log_id, "status": "approved", "action": action_label})
+
+                if reply.get("done") or not ran_any_tool:
+                    break
             else:
+                if valid_actions:
+                    proposed_actions.extend(valid_actions)
+                if reply.get("done") or proposed_actions or not ran_any_tool:
+                    break
+
+        if not auto_approve:
+            for act in proposed_actions:
+                tool_name = str(act.get("tool"))
+                args = act.get("args") or {}
+                reason = str(act.get("reason") or final_thought or "Proposed by Research Assistant.")
+                action_label = _format_action_label(tool_name, args)
+                payload = {"tool": tool_name, "args": args}
                 with db.cursor() as cur:
                     cur.execute(
                         """
@@ -451,7 +917,29 @@ Rules:
                         ),
                     )
                     log_id = cur.fetchone()["id"]
+                db.commit()
                 queued_logs.append({"id": log_id, "status": "pending", "action": action_label})
+
+        if not queued_logs and final_reply:
+            with db.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO agent_logs (workspace_id, agent_id, node_id, action, reasoning, approval_status)
+                    VALUES (%s, 'agent_planner', %s, '[AI CHAT]', %s, 'auto')
+                    """,
+                    (workspace_id, selected_node_id, final_reply),
+                )
+            db.commit()
+        elif auto_approve and final_reply:
+            with db.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO agent_logs (workspace_id, agent_id, node_id, action, reasoning, approval_status)
+                    VALUES (%s, 'agent_planner', %s, '[AI CHAT]', %s, 'auto')
+                    """,
+                    (workspace_id, selected_node_id, final_reply),
+                )
+            db.commit()
 
         with db.cursor() as cur:
             cur.execute(
@@ -476,6 +964,7 @@ Rules:
         return {
             "status": "completed",
             "thought": final_thought,
+            "reply": final_reply,
             "internet_calls": len(tool_observations),
             "proposed_count": len(queued_logs),
             "executed": executed,

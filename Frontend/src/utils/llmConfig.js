@@ -52,8 +52,8 @@ export function getLLMConfig() {
     const raw = localStorage.getItem(LLM_STORAGE_KEY);
     if (!raw) {
       return {
-        provider: 'ollama',
-        model: PROVIDERS.ollama.defaultModel,
+        provider: 'gemini',
+        model: PROVIDERS.gemini.defaultModel,
         apiKey: '',
         baseUrl: DEFAULT_OLLAMA_BASE_URL,
       };
@@ -61,10 +61,14 @@ export function getLLMConfig() {
     const parsed = JSON.parse(raw);
     const provider = parsed?.provider && PROVIDERS[parsed.provider] ? parsed.provider : 'ollama';
     const fallbackModel = PROVIDERS[provider].defaultModel;
-    const model =
+    const rawModel =
       typeof parsed?.model === 'string' && parsed.model.trim()
         ? parsed.model.trim()
         : fallbackModel;
+    const model =
+      provider === 'gemini' && (rawModel === 'gemini-3.8-flash' || rawModel === 'gemini-2.0-flash')
+        ? fallbackModel
+        : rawModel;
     const apiKey =
       typeof parsed?.apiKey === 'string'
         ? parsed.apiKey
@@ -75,8 +79,8 @@ export function getLLMConfig() {
     return { provider, model, apiKey, baseUrl };
   } catch {
     return {
-      provider: 'ollama',
-      model: PROVIDERS.ollama.defaultModel,
+      provider: 'gemini',
+      model: PROVIDERS.gemini.defaultModel,
       apiKey: '',
       baseUrl: DEFAULT_OLLAMA_BASE_URL,
     };

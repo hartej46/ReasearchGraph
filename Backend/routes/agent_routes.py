@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, File, UploadFile
 
 from controllers.agent_controller import (
     analyze_workspace_sources,
+    approve_all_pending_logs,
     controller_dispatch,
     extract_llm_config,
     extract_verifier_config,
@@ -119,6 +120,21 @@ async def decide_log(
     return await process_log_decision(
         log_id,
         body,
+        llm_config,
+        db,
+        verifier_config=verifier_config,
+    )
+
+
+@router.post("/workspaces/{workspace_id}/logs/approve-all")
+async def approve_all_logs_endpoint(
+    workspace_id: str,
+    llm_config: dict = Depends(extract_llm_config),
+    verifier_config: dict | None = Depends(extract_verifier_config),
+    db=Depends(get_db),
+):
+    return await approve_all_pending_logs(
+        workspace_id,
         llm_config,
         db,
         verifier_config=verifier_config,

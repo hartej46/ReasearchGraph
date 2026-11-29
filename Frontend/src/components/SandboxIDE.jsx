@@ -15,10 +15,12 @@ import {
   BookOpen,
   Package,
   ArrowUpRight,
+  ExternalLink,
+  Wrench,
 } from 'lucide-react';
 import { getLLMHeaders } from '../utils/llmConfig';
 
-const API_BASE = 'http://127.0.0.1:8000';
+const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
 function getAuthHeaders() {
   try {
@@ -32,8 +34,12 @@ function getAuthHeaders() {
 export default function SandboxIDE({
   workspaceId,
   paperNodes = [],
+  initialPaperNodeId = '',
+  sandboxNodeId = '',
+  sandboxNodeTitle = '',
   onClose,
   onLogResult,
+  onGraphChanged,
 }) {
   // Sandbox metadata & files
   const [loadingState, setLoadingState] = useState(true);
@@ -84,8 +90,9 @@ export default function SandboxIDE({
   const [tweakSuggestion, setTweakSuggestion] = useState(null);
   const [applyingTweak, setApplyingTweak] = useState(false);
 
-  // Task toggling state
+  // Task toggling & dependency install state
   const [togglingTaskId, setTogglingTaskId] = useState(null);
+  const [installingDeps, setInstallingDeps] = useState(false);
 
   const editorRef = useRef(null);
   const gutterRef = useRef(null);
@@ -99,6 +106,7 @@ export default function SandboxIDE({
     return paperNodes.map((n) => ({
       id: n.id,
       title: n.data?.title || n.data?.label || n.title || 'Untitled Paper',
+      url: n.data?.url || n.url || '',
       content:
         n.data?.content ||
         n.data?.summary ||
@@ -109,13 +117,25 @@ export default function SandboxIDE({
   }, [paperNodes]);
 
   useEffect(() => {
-    if (normalizedPapers.length > 0 && !selectedNodeId && !paperTitleInput) {
+    if (normalizedPapers.length === 0) return;
+    const preferred = initialPaperNodeId
+      ? normalizedPapers.find((p) => String(p.id) === String(initialPaperNodeId))
+      : null;
+    if (preferred) {
+      setSelectedNodeId(String(preferred.id));
+      setPaperTitleInput(preferred.title);
+      setPaperContentInput(preferred.content);
+    } else if (!selectedNodeId && !paperTitleInput) {
       const first = normalizedPapers[0];
       setSelectedNodeId(String(first.id));
       setPaperTitleInput(first.title);
       setPaperContentInput(first.content);
     }
-  }, [normalizedPapers, selectedNodeId, paperTitleInput]);
+  }, [normalizedPapers, initialPaperNodeId, selectedNodeId, paperTitleInput]);
+
+  const scopeQuery = sandboxNodeId
+    ? `sandbox_node_id=${encodeURIComponent(sandboxNodeId)}`
+    : '';
 
   const loadFile = useCallback(
     async (filePath) => {
@@ -127,7 +147,7 @@ export default function SandboxIDE({
         const res = await fetch(
           `${API_BASE}/workspaces/${workspaceId}/sandbox/file?path=${encodeURIComponent(
             filePath
-          )}`,
+          )}${scopeQuery ? `&${scopeQuery}` : ''}`,
           { headers: { ...getAuthHeaders() } }
         );
         if (!res.ok) {
@@ -146,7 +166,7 @@ export default function SandboxIDE({
         setLoadingFile(false);
       }
     },
-    [workspaceId]
+    [workspaceId, scopeQuery]
   );
 
   const fetchSandboxState = useCallback(
@@ -156,7 +176,9 @@ export default function SandboxIDE({
       setStateError('');
       try {
         const res = await fetch(
-          `${API_BASE}/workspaces/${workspaceId}/sandbox/state`,
+          `${API_BASE}/workspaces/${workspaceId}/sandbox/state${
+            scopeQuery ? `?${scopeQuery}` : ''
+          }`,
           { headers: { ...getAuthHeaders() } }
         );
         if (!res.ok) {
@@ -166,6 +188,15 @@ export default function SandboxIDE({
         const data = await res.json();
         const fileList = Array.isArray(data.files) ? data.files : [];
         setMeta(data.meta ?? null);
+        if (data.meta?.verification?.ran && !runResult) {
+          setRunResult({
+            stdout: data.meta.verification.stdout || '',
+            stderr: data.meta.verification.stderr || '',
+            exit_code: data.meta.verification.exit_code,
+            duration_ms: data.meta.verification.duration_ms || 0,
+          });
+          setLastRunFile(data.meta.verification.entry_file || 'main.py');
+        }
         setFiles(fileList);
         setDependencies(
           data.dependencies || {
@@ -224,6 +255,7 @@ export default function SandboxIDE({
             body: JSON.stringify({
               path: targetPath,
               content: targetContent,
+              ...(sandboxNodeId ? { sandbox_node_id: sandboxNodeId } : {}),
             }),
           }
         );
@@ -250,7 +282,7 @@ export default function SandboxIDE({
     [workspaceId, activeFile, code, fetchSandboxState]
   );
 
-  // Keyboard shortcuts: Ctrl+S / Cmd+S to save, Esc to close if not editing modals
+  // Keyboard shortcuts: Ctrl+S / Cmd+S to save, Esc to close popup
   useEffect(() => {
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -258,11 +290,14 @@ export default function SandboxIDE({
         if (activeFile && !saving) {
           handleSave();
         }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose?.();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeFile, saving, handleSave]);
+  }, [activeFile, saving, handleSave, onClose]);
 
   // Focus inline new file input when toggled
   useEffect(() => {
@@ -316,7 +351,11 @@ export default function SandboxIDE({
             'Content-Type': 'application/json',
             ...getAuthHeaders(),
           },
-          body: JSON.stringify({ path: trimmed, content: starter }),
+          body: JSON.stringify({
+            path: trimmed,
+            content: starter,
+            ...(sandboxNodeId ? { sandbox_node_id: sandboxNodeId } : {}),
+          }),
         }
       );
       if (!res.ok) {
@@ -342,30 +381,67 @@ export default function SandboxIDE({
     setScaffolding(true);
     setScaffoldError('');
     try {
-      const payload = {
-        paper_title: paperTitleInput.trim(),
-        paper_content: paperContentInput.trim(),
-        ...(selectedNodeId ? { node_id: selectedNodeId } : {}),
-      };
-      const res = await fetch(
-        `${API_BASE}/workspaces/${workspaceId}/sandbox/scaffold`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...getAuthHeaders(),
-            ...getLLMHeaders(),
-          },
-          body: JSON.stringify(payload),
-        }
+      const selectedPaper = normalizedPapers.find(
+        (p) => String(p.id) === String(selectedNodeId)
       );
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || 'Failed to generate coding sandbox');
+      let generatedFiles = [];
+      if (selectedNodeId) {
+        const res = await fetch(
+          `${API_BASE}/workspaces/${workspaceId}/sandbox/autopilot`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...getAuthHeaders(),
+              ...getLLMHeaders(),
+            },
+            body: JSON.stringify({ node_id: selectedNodeId }),
+          }
+        );
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || 'Failed to build paper autopilot sandbox');
+        }
+        const data = await res.json();
+        const sc = data.scaffold || {};
+        generatedFiles = Array.isArray(sc.files) ? sc.files : [];
+        setMeta({
+          paper_title: sc.paper_title,
+          paper_url: sc.paper_url,
+          summary: sc.summary,
+          references: sc.references,
+          tasks: sc.tasks,
+          verification: sc.verification,
+        });
+        if (onGraphChanged) await onGraphChanged();
+      } else {
+        const payload = {
+          paper_title: paperTitleInput.trim(),
+          paper_content: paperContentInput.trim(),
+          paper_url: selectedPaper?.url || '',
+          ...(sandboxNodeId ? { sandbox_node_id: sandboxNodeId } : {}),
+          auto_verify: true,
+        };
+        const res = await fetch(
+          `${API_BASE}/workspaces/${workspaceId}/sandbox/scaffold`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...getAuthHeaders(),
+              ...getLLMHeaders(),
+            },
+            body: JSON.stringify(payload),
+          }
+        );
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || 'Failed to generate coding sandbox');
+        }
+        const data = await res.json();
+        generatedFiles = Array.isArray(data.files) ? data.files : [];
+        setMeta(data.meta ?? null);
       }
-      const data = await res.json();
-      const generatedFiles = Array.isArray(data.files) ? data.files : [];
-      setMeta(data.meta ?? null);
       setFiles(generatedFiles);
       const defaultFile = generatedFiles.includes('main.py')
         ? 'main.py'
@@ -375,6 +451,39 @@ export default function SandboxIDE({
       setScaffoldError(err.message || 'Scaffold generation failed.');
     } finally {
       setScaffolding(false);
+    }
+  };
+
+  const handleInstallDependencies = async () => {
+    if (!workspaceId || installingDeps) return;
+    setInstallingDeps(true);
+    setStateError('');
+    try {
+      const res = await fetch(
+        `${API_BASE}/workspaces/${workspaceId}/sandbox/install${
+          scopeQuery ? `?${scopeQuery}` : ''
+        }`,
+        {
+          method: 'POST',
+          headers: { ...getAuthHeaders() },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Dependency installation failed');
+      }
+      if (data.dependencies) {
+        setDependencies(data.dependencies);
+      } else {
+        await fetchSandboxState();
+      }
+      if (!data.success && data.stderr) {
+        setStateError(data.stderr.slice(0, 260));
+      }
+    } catch (err) {
+      setStateError(err.message || 'Could not install dependencies.');
+    } finally {
+      setInstallingDeps(false);
     }
   };
 
@@ -397,7 +506,11 @@ export default function SandboxIDE({
             'Content-Type': 'application/json',
             ...getAuthHeaders(),
           },
-          body: JSON.stringify({ entry_file: entry, timeout: 30 }),
+          body: JSON.stringify({
+            entry_file: entry,
+            timeout: 30,
+            ...(sandboxNodeId ? { sandbox_node_id: sandboxNodeId } : {}),
+          }),
         }
       );
       if (!res.ok) {
@@ -421,7 +534,7 @@ export default function SandboxIDE({
       const res = await fetch(
         `${API_BASE}/workspaces/${workspaceId}/sandbox/tasks/${encodeURIComponent(
           taskId
-        )}`,
+        )}${scopeQuery ? `?${scopeQuery}` : ''}`,
         {
           method: 'PATCH',
           headers: { ...getAuthHeaders() },
@@ -439,9 +552,8 @@ export default function SandboxIDE({
     }
   };
 
-  const handleSuggestTweak = async (e) => {
-    e.preventDefault();
-    if (!activeFile || !tweakInstruction.trim()) return;
+  const requestTweak = async (instructionText) => {
+    if (!activeFile || !instructionText.trim()) return;
     setTweaking(true);
     setTweakError('');
     setTweakSuggestion(null);
@@ -458,7 +570,10 @@ export default function SandboxIDE({
           body: JSON.stringify({
             path: activeFile,
             current_code: code,
-            instruction: tweakInstruction.trim(),
+            instruction: instructionText.trim(),
+            last_stdout: runResult?.stdout || '',
+            last_stderr: runResult?.stderr || '',
+            ...(sandboxNodeId ? { sandbox_node_id: sandboxNodeId } : {}),
           }),
         }
       );
@@ -467,9 +582,13 @@ export default function SandboxIDE({
         throw new Error(errData.detail || 'AI tweak request failed');
       }
       const data = await res.json();
+      const proposedFiles = Array.isArray(data.proposed_files)
+        ? data.proposed_files
+        : [{ path: activeFile, content: data.proposed_code ?? '' }];
       setTweakSuggestion({
         explanation: data.explanation || 'Suggested update ready for review.',
         proposed_code: data.proposed_code ?? '',
+        proposed_files: proposedFiles,
       });
     } catch (err) {
       setTweakError(err.message || 'Could not generate suggestion.');
@@ -478,16 +597,31 @@ export default function SandboxIDE({
     }
   };
 
+  const handleSuggestTweak = async (e) => {
+    e.preventDefault();
+    await requestTweak(tweakInstruction);
+  };
+
   const handleApplyTweak = async () => {
     if (!tweakSuggestion || !activeFile) return;
     setApplyingTweak(true);
-    const updated = tweakSuggestion.proposed_code;
-    setCode(updated);
-    const ok = await handleSave(updated, activeFile);
+    const filesToWrite = tweakSuggestion.proposed_files?.length
+      ? tweakSuggestion.proposed_files
+      : [{ path: activeFile, content: tweakSuggestion.proposed_code }];
+
+    let allOk = true;
+    for (const f of filesToWrite) {
+      if (f.path === activeFile) {
+        setCode(f.content);
+      }
+      const ok = await handleSave(f.content, f.path);
+      if (!ok) allOk = false;
+    }
     setApplyingTweak(false);
-    if (ok) {
+    if (allOk) {
       setTweakSuggestion(null);
       setTweakInstruction('');
+      await fetchSandboxState(activeFile);
     }
   };
 
@@ -574,13 +708,20 @@ export default function SandboxIDE({
       role="dialog"
       aria-modal="true"
       aria-label="Research Coding Sandbox"
+      onClick={() => onClose?.()}
     >
+      <div
+        className="rg-sandbox-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
       {/* Top Bar */}
       <header className="rg-sandbox-topbar">
         <div className="rg-sandbox-topbar-left">
           <div className="rg-sandbox-brand">
-            <FileCode size={17} aria-hidden="true" />
-            <span className="rg-sandbox-title">Research Sandbox</span>
+            <FileCode size={16} aria-hidden="true" style={{ color: 'var(--accent-primary)' }} />
+            <span className="rg-sandbox-title">
+              {sandboxNodeTitle ? `Sandbox · ${sandboxNodeTitle}` : 'Research Sandbox'}
+            </span>
           </div>
 
           {activeFile && (
@@ -924,9 +1065,20 @@ export default function SandboxIDE({
                       </span>
                     </div>
                     {missingDeps.length > 0 && (
-                      <p className="rg-sandbox-deps-missing">
-                        Missing: {missingDeps.join(', ')}
-                      </p>
+                      <>
+                        <p className="rg-sandbox-deps-missing">
+                          Missing: {missingDeps.join(', ')}
+                        </p>
+                        <button
+                          type="button"
+                          className="rg-sandbox-btn rg-sandbox-btn-secondary rg-sandbox-btn-xs"
+                          style={{ marginTop: '6px', width: '100%' }}
+                          onClick={handleInstallDependencies}
+                          disabled={installingDeps}
+                        >
+                          {installingDeps ? 'Installing into .venv…' : 'Install Missing in Sandbox'}
+                        </button>
+                      </>
                     )}
                   </div>
                 )}
@@ -1012,6 +1164,25 @@ export default function SandboxIDE({
                     {meta.references.map((ref, idx) => (
                       <li key={idx} className="rg-sandbox-ref-card">
                         <div className="rg-sandbox-ref-title">{ref.title}</div>
+                        {ref.url && (
+                          <a
+                            href={ref.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11px',
+                              color: '#2563EB',
+                              marginTop: '3px',
+                              wordBreak: 'break-all',
+                            }}
+                          >
+                            <ExternalLink size={10} />
+                            <span>{ref.url}</span>
+                          </a>
+                        )}
                         {ref.relevance && (
                           <p className="rg-sandbox-ref-desc">{ref.relevance}</p>
                         )}
@@ -1137,17 +1308,34 @@ export default function SandboxIDE({
                 </div>
 
                 {runResult && (
-                  <button
-                    type="button"
-                    className="rg-sandbox-btn rg-sandbox-btn-secondary rg-sandbox-btn-xs"
-                    onClick={handleLogToGraph}
-                    disabled={!onLogResult}
-                  >
-                    <ArrowUpRight size={13} />
-                    <span>
-                      {loggedSuccess ? 'Logged to Graph' : 'Log Result to Graph'}
-                    </span>
-                  </button>
+                  <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                    {runResult.exit_code !== 0 && (
+                      <button
+                        type="button"
+                        className="rg-sandbox-btn rg-sandbox-btn-primary rg-sandbox-btn-xs"
+                        disabled={tweaking}
+                        onClick={() =>
+                          requestTweak(
+                            `Fix the error in ${lastRunFile || activeFile} shown in the stderr traceback so the script runs cleanly.`
+                          )
+                        }
+                      >
+                        <Wrench size={12} />
+                        <span>{tweaking ? 'Diagnosing…' : 'Auto-Fix Error'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="rg-sandbox-btn rg-sandbox-btn-secondary rg-sandbox-btn-xs"
+                      onClick={handleLogToGraph}
+                      disabled={!onLogResult}
+                    >
+                      <ArrowUpRight size={13} />
+                      <span>
+                        {loggedSuccess ? 'Logged to Graph' : 'Log Result to Graph'}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1243,6 +1431,9 @@ export default function SandboxIDE({
                 <div className="rg-sandbox-proposal-card">
                   <div className="rg-sandbox-proposal-label">
                     PROPOSED CHANGE
+                    {tweakSuggestion.proposed_files?.length > 1
+                      ? ` (${tweakSuggestion.proposed_files.length} FILES)`
+                      : ''}
                   </div>
                   <p className="rg-sandbox-proposal-exp">
                     {tweakSuggestion.explanation}
@@ -1291,6 +1482,7 @@ export default function SandboxIDE({
           </aside>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -74,6 +74,7 @@ class FetchUrlRequest(BaseModel):
 class HarnessRequest(BaseModel):
     goal: str
     auto_approve: bool = False
+    selected_node_id: str | None = None
 
 
 class AgentCreateRequest(BaseModel):
@@ -88,6 +89,7 @@ class AgentRateRequest(BaseModel):
 class ControllerDispatchRequest(BaseModel):
     goal: str
     auto_approve: bool = False
+    selected_node_id: str | None = None
 
 
 class ShareCreateRequest(BaseModel):
@@ -98,3 +100,13 @@ class ShareCreateRequest(BaseModel):
 class CollaboratorInviteRequest(BaseModel):
     email: str
     role: str = "editor"
+
+
+class EdgeReviewRequest(BaseModel):
+    edge_id: str
+    source_id: str
+    target_id: str
+
+
+class AutoConnectRequest(BaseModel):
+    auto_approve: bool = False

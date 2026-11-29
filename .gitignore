@@ -1,0 +1,19 @@
+# Environment & Secrets
+.env
+*.env
+Backend/.env
+Frontend/.env
+
+# Python / Sandboxes
+**/__pycache__/
+*.py[cod]
+*.pyc
+.venv/
+Backend/sandboxes/
+
+# Frontend Build / Deps
+Frontend/node_modules/
+Frontend/dist/
+
+# OS / Editor
+.DS_Store

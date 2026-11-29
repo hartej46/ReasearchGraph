@@ -1,8 +1,34 @@
 import { Handle, Position } from '@xyflow/react';
-import { Folder, MessageSquare, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  Code2,
+  Database,
+  ExternalLink,
+  FileText,
+  FlaskConical,
+  Folder,
+  HelpCircle,
+  MessageSquare,
+  StickyNote,
+  X,
+} from 'lucide-react';
 import { getNodeTypeStyle } from '../nodeStyles';
 
-const PILL_COLORS = ['#1D9BF0', '#9333EA', '#059669', '#D97706'];
+const NODE_ICONS = {
+  paper: FileText,
+  reference: BookOpen,
+  question: HelpCircle,
+  what_if: HelpCircle,
+  dataset: Database,
+  experiment: FlaskConical,
+  code: Code2,
+  result: CheckCircle2,
+  error_fix: AlertTriangle,
+  note: StickyNote,
+  group: Folder,
+};
 
 function formatNodePreview(content, nodeType) {
   if (typeof content !== 'string') return null;
@@ -14,10 +40,10 @@ function formatNodePreview(content, nodeType) {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const lines = Object.entries(parsed)
-          .slice(0, 4)
-          .map(([k, v]) => `  ${k}: ${typeof v === 'object' ? JSON.stringify(v) : JSON.stringify(v)}`);
+          .slice(0, 3)
+          .map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
         return {
-          text: `{\n${lines.join(',\n')}\n}`,
+          text: lines.join('\n'),
           isCode: true,
         };
       }
@@ -27,20 +53,54 @@ function formatNodePreview(content, nodeType) {
   }
 
   return {
-    text: trimmed,
+    text: trimmed.replace(/\s+/g, ' ').slice(0, 140),
     isCode: nodeType === 'code' || nodeType === 'experiment',
   };
+}
+
+function getSafeDomain(url) {
+  if (!url || typeof url !== 'string') return '';
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
 }
 
 export default function ResearchNode({ id, data, selected }) {
   const nodeType = data?.type || 'note';
   const isGroup = nodeType === 'group';
   const typeStyle = getNodeTypeStyle(nodeType);
+  const TypeIcon = NODE_ICONS[nodeType] || StickyNote;
   const preview = formatNodePreview(data?.content, nodeType);
   const tags = Array.isArray(data?.tags) ? data.tags : [];
   const commentsCount = Number(data?.commentsCount || 0);
   const groupTitle = data?.groupTitle || '';
-  const dotColor = typeStyle?.accent || '#22C55E';
+  const domain = getSafeDomain(data?.url);
+  const dotColor = typeStyle?.accent || '#4F46E5';
+
+  let parsedMeta = {};
+  try {
+    parsedMeta =
+      typeof data?.metadata === 'string'
+        ? JSON.parse(data.metadata || '{}')
+        : data?.metadata || {};
+  } catch {
+    parsedMeta = {};
+  }
+
+  const exitCode = parsedMeta?.exit_code;
+  const paramCount = parsedMeta?.parameters ? Object.keys(parsedMeta.parameters).length : 0;
+  const hasFooter =
+    tags.length > 0 ||
+    groupTitle ||
+    commentsCount > 0 ||
+    domain ||
+    paramCount > 0 ||
+    exitCode !== undefined ||
+    nodeType === 'code' ||
+    nodeType === 'experiment' ||
+    nodeType === 'paper';
 
   return (
     <div
@@ -49,8 +109,8 @@ export default function ResearchNode({ id, data, selected }) {
       style={
         isGroup
           ? {
-              border: '2px dashed #0EA5E9',
-              background: 'rgba(14, 165, 233, 0.06)',
+              border: '1.5px dashed var(--accent-primary)',
+              background: 'var(--status-working-bg)',
               minWidth: '290px',
             }
           : undefined
@@ -60,15 +120,35 @@ export default function ResearchNode({ id, data, selected }) {
       <Handle type="target" position={Position.Left} id="left" className="rg-handle" />
 
       <div className="rg-research-node-header">
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
-          <span
-            className="rg-node-status-dot"
-            style={{ backgroundColor: dotColor }}
-            aria-hidden="true"
-          />
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
           <span className="rg-node-badge" data-node-type={nodeType}>
-            {isGroup ? 'TOPIC GROUP' : nodeType}
+            <TypeIcon size={12} strokeWidth={1.8} style={{ color: dotColor }} aria-hidden="true" />
+            <span>{typeStyle?.label || nodeType}</span>
           </span>
+          {exitCode === 0 && (
+            <span
+              className="rg-meta-chip"
+              style={{
+                color: 'var(--status-idle)',
+                borderColor: 'var(--log-approved-border)',
+                backgroundColor: 'var(--status-idle-bg)',
+              }}
+            >
+              Verified
+            </span>
+          )}
+          {typeof exitCode === 'number' && exitCode !== 0 && (
+            <span
+              className="rg-meta-chip"
+              style={{
+                color: 'var(--status-danger)',
+                borderColor: 'var(--status-danger-border)',
+                backgroundColor: 'var(--status-danger-bg)',
+              }}
+            >
+              Exit {exitCode}
+            </span>
+          )}
         </div>
 
         <button
@@ -85,7 +165,9 @@ export default function ResearchNode({ id, data, selected }) {
         </button>
       </div>
 
-      <div className="rg-research-node-title">{data?.title}</div>
+      <div className="rg-research-node-title" title={data?.title}>
+        {data?.title}
+      </div>
 
       {preview && (
         <div
@@ -96,49 +178,73 @@ export default function ResearchNode({ id, data, selected }) {
         </div>
       )}
 
-      {(tags.length > 0 || groupTitle || commentsCount > 0) && (
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: '6px',
-            marginTop: '10px',
-          }}
-        >
-          {groupTitle && (
-            <span
-              className="rg-vibrant-pill"
-              style={{ backgroundColor: '#0EA5E9', gap: '4px' }}
-            >
-              <Folder size={10} />
-              {groupTitle}
-            </span>
-          )}
-          {tags.slice(0, 3).map((tag, idx) => (
-            <span
-              key={tag}
-              className="rg-vibrant-pill"
-              style={{ backgroundColor: PILL_COLORS[idx % PILL_COLORS.length] }}
-            >
-              {tag}
-            </span>
-          ))}
-          {commentsCount > 0 && (
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '3px',
-                fontSize: '11px',
-                opacity: 0.7,
-                marginLeft: 'auto',
-              }}
-            >
-              <MessageSquare size={11} />
-              {commentsCount}
-            </span>
-          )}
+      {hasFooter && (
+        <div className="rg-node-footer">
+          <div className="rg-node-meta-row">
+            {domain && <span className="rg-meta-chip">{domain}</span>}
+            {paramCount > 0 && <span className="rg-meta-chip">{paramCount} params</span>}
+            {groupTitle && (
+              <span className="rg-meta-chip">
+                <Folder size={10} />
+                {groupTitle}
+              </span>
+            )}
+            {!domain &&
+              tags.slice(0, 2).map((tag) => (
+                <span key={tag} className="rg-meta-chip">
+                  {tag}
+                </span>
+              ))}
+            {commentsCount > 0 && (
+              <span className="rg-meta-chip">
+                <MessageSquare size={10} />
+                {commentsCount}
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: 'auto' }}>
+            {(nodeType === 'code' || nodeType === 'experiment') && data?.onOpenSandbox && (
+              <button
+                type="button"
+                className="rg-node-action-btn nodrag nopan"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  data.onOpenSandbox(id, data?.paperNodeId || '');
+                }}
+                title="Open multi-file Sandbox IDE"
+              >
+                <Code2 size={11} strokeWidth={1.8} />
+                <span>Open IDE</span>
+              </button>
+            )}
+            {nodeType === 'paper' && data?.onOpenSandbox && (
+              <button
+                type="button"
+                className="rg-node-action-btn nodrag nopan"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  data.onOpenSandbox('', id);
+                }}
+                title="Reproduce this paper in Sandbox IDE"
+              >
+                <FlaskConical size={11} strokeWidth={1.8} />
+                <span>Reproduce</span>
+              </button>
+            )}
+            {data?.url && (
+              <a
+                href={data.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rg-node-action-btn nodrag nopan"
+                onClick={(e) => e.stopPropagation()}
+                title={data.url}
+              >
+                <ExternalLink size={11} strokeWidth={1.8} />
+              </a>
+            )}
+          </div>
         </div>
       )}
 
