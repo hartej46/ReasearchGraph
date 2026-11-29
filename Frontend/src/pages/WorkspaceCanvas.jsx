@@ -69,6 +69,19 @@ import { useTheme } from '../utils/theme';
 
 const API = import.meta.env.VITE_API_URL || '/api';
 
+function buildWorkspaceWsUrl(workspaceId) {
+  const rawApi = (import.meta.env.VITE_API_URL || '').trim();
+  if (/^https?:\/\//i.test(rawApi)) {
+    const cleaned = rawApi.replace(/\/+$/, '').replace(/\/api$/i, '').replace(/\/+$/, '');
+    const wsBase = cleaned
+      .replace(/^https:\/\//i, 'wss://')
+      .replace(/^http:\/\//i, 'ws://');
+    return `${wsBase}/ws/${workspaceId}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws/${workspaceId}`;
+}
+
 const nodeTypes = { research: ResearchNode };
 
 const LAYOUT_GROUP_ORDER = [
@@ -527,8 +540,7 @@ export default function WorkspaceCanvas() {
   // WebSocket live stream for real-time Stitch-style agent cursors & graph updates
   useEffect(() => {
     if (!workspaceId) return undefined;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/${workspaceId}`);
+    const ws = new WebSocket(buildWorkspaceWsUrl(workspaceId));
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);

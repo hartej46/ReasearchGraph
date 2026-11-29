@@ -8,7 +8,7 @@ import httpx
 from bs4 import BeautifulSoup
 from pypdf import PdfReader
 
-USER_AGENT = "ResearchGraph-Agent/1.0 (+https://github.com/hartej46/ReasearchGraph)"
+USER_AGENT = "ResearchGraph-Agent/1.0 (+https://github.com/yay1503/ReasearchGraph)"
 DEFAULT_TIMEOUT = 15.0
 
 ARXIV_ID_RE = re.compile(

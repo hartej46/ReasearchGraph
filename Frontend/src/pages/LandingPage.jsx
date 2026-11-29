@@ -133,7 +133,7 @@ export default function LandingPage() {
               Compare
             </a>
             <a
-              href="https://github.com/hartej46/ReasearchGraph"
+              href="https://github.com/yay1503/ReasearchGraph"
               target="_blank"
               rel="noreferrer"
               className="rg-nav-link"
@@ -546,7 +546,7 @@ clf = DecisionTreeClassifier(
             <a href="#workflow" className="rg-footer-link">Branching</a>
             <a href="#comparison" className="rg-footer-link">Compare</a>
             <a
-              href="https://github.com/hartej46/ReasearchGraph"
+              href="https://github.com/yay1503/ReasearchGraph"
               target="_blank"
               rel="noreferrer"
               className="rg-footer-link"
