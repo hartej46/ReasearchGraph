@@ -1888,19 +1888,39 @@ samp {
 
 /* Hero Section */
 .rg-hero {
-  max-width: 1280px;
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.rg-hero-bottom-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 190px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(to bottom, transparent, var(--bg-canvas));
+}
+
+.rg-hero-inner {
+  position: relative;
+  z-index: 2;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 72px 32px 104px;
-  display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  gap: 56px;
-  align-items: center;
+  padding: 0 24px;
 }
 
 .rg-hero-copy {
+  max-width: 768px;
+  margin: 0 auto;
+  padding: 80px 0 56px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
+  text-align: center;
 }
 
 .rg-hero-kicker {
@@ -1908,33 +1928,36 @@ samp {
   font-size: 13px;
   font-weight: 500;
   color: var(--accent-forest);
-  letter-spacing: 0.01em;
+  letter-spacing: 0.02em;
 }
 
 .rg-hero-title {
-  margin-top: 14px;
+  margin-top: 16px;
   font-family: var(--font-editorial);
   font-weight: 500;
-  font-size: clamp(2.85rem, 4.9vw, 4.35rem);
-  line-height: 1.02;
+  font-size: clamp(3rem, 5.5vw, 4.5rem);
+  line-height: 1.03;
   letter-spacing: -0.032em;
   color: var(--text-ink);
-  max-width: 12ch;
+  max-width: 15ch;
 }
 
 .rg-hero-subtitle {
   margin-top: 22px;
+  margin-left: auto;
+  margin-right: auto;
   font-family: var(--font-sans);
   font-size: 17.5px;
   line-height: 1.62;
   color: var(--text-secondary);
-  max-width: 46ch;
+  max-width: 42rem;
 }
 
 .rg-hero-ctas {
   margin-top: 30px;
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 12px;
 }
@@ -1943,11 +1966,29 @@ samp {
   margin-top: 16px;
   font-size: 13px;
   color: var(--text-muted);
+  text-align: center;
 }
 
 .rg-hero-preview-slot {
   width: 100%;
+  max-width: 56rem;
   min-width: 0;
+  margin: 0 auto;
+  padding: 0 16px 80px;
+}
+
+.rg-hero-preview-slot .rg-app-preview {
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    0 24px 60px -18px rgba(28, 25, 23, 0.16),
+    0 8px 22px -8px rgba(28, 25, 23, 0.08);
+}
+
+[data-theme="dark"] .rg-hero-preview-slot .rg-app-preview {
+  border-color: var(--border-strong);
+  box-shadow:
+    0 28px 70px -16px rgba(0, 0, 0, 0.65),
+    0 8px 24px -8px rgba(0, 0, 0, 0.4);
 }
 
 /* Interactive Multi-Pane Product Preview */
@@ -2654,15 +2695,23 @@ samp {
     display: none;
   }
 
-  .rg-hero,
   .rg-problem-grid,
   .rg-demo-row {
     grid-template-columns: 1fr;
     gap: 36px;
   }
 
-  .rg-hero {
-    padding: 44px 20px 72px;
+  .rg-hero-inner {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .rg-hero-copy {
+    padding: 52px 0 40px;
+  }
+
+  .rg-hero-preview-slot {
+    padding: 0 4px 56px;
   }
 
   .rg-container,

@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import HeroGraphPreview from '../components/HeroGraphPreview';
+import FluidBackground from '../components/FluidBackground';
 import { verifyAndSyncSession } from '../utils/auth';
 import { useTheme } from '../utils/theme';
 
@@ -183,47 +184,52 @@ export default function LandingPage() {
       </header>
 
       <main>
-        {/* Hero Section: Authoritative Outcome + Live Application Demonstration */}
+        {/* Hero Section: Centered Outcome over Ink-on-Paper Fluid Mesh + Wide Application Preview */}
         <section className="rg-hero">
-          <div className="rg-hero-copy">
-            <p className="rg-hero-kicker">Computational Research Workspace</p>
+          <FluidBackground style={{ zIndex: 0 }} />
+          <div className="rg-hero-bottom-fade" aria-hidden="true" />
 
-            <h1 className="rg-hero-title">From PDF to verified experiment.</h1>
+          <div className="rg-hero-inner">
+            <div className="rg-hero-copy">
+              <p className="rg-hero-kicker">Computational Research Workspace</p>
 
-            <p className="rg-hero-subtitle">
-              ResearchGraph turns scattered papers, notes, and repositories into one
-              traceable graph—where agents extract hypotheses, run isolated Python
-              code, repair failing tracebacks, and log every result.
-            </p>
+              <h1 className="rg-hero-title">From PDF to verified experiment.</h1>
 
-            <div className="rg-hero-ctas">
-              <button
-                type="button"
-                className="rg-btn rg-btn-lg rg-btn-forest"
-                onClick={() => navigate(sessionUser ? '/dashboard' : '/login')}
-              >
-                <span>{sessionUser ? 'Open Workspaces' : 'Start Free Workspace'}</span>
-                <ArrowRight size={16} strokeWidth={1.85} />
-              </button>
+              <p className="rg-hero-subtitle">
+                ResearchGraph turns scattered papers, notes, and repositories into one
+                traceable graph—where agents extract hypotheses, run isolated Python
+                code, repair failing tracebacks, and log every result.
+              </p>
 
-              <button
-                type="button"
-                className="rg-btn rg-btn-lg rg-btn-secondary"
-                onClick={handleTryDemo}
-                disabled={isOpeningDemo}
-              >
-                <Play size={14} strokeWidth={1.9} />
-                <span>{isOpeningDemo ? 'Opening Demo...' : 'Launch Live Demo'}</span>
-              </button>
+              <div className="rg-hero-ctas">
+                <button
+                  type="button"
+                  className="rg-btn rg-btn-lg rg-btn-forest"
+                  onClick={() => navigate(sessionUser ? '/dashboard' : '/login')}
+                >
+                  <span>{sessionUser ? 'Open Workspaces' : 'Start Free Workspace'}</span>
+                  <ArrowRight size={16} strokeWidth={1.85} />
+                </button>
+
+                <button
+                  type="button"
+                  className="rg-btn rg-btn-lg rg-btn-secondary"
+                  onClick={handleTryDemo}
+                  disabled={isOpeningDemo}
+                >
+                  <Play size={14} strokeWidth={1.9} />
+                  <span>{isOpeningDemo ? 'Opening Demo...' : 'Launch Live Demo'}</span>
+                </button>
+              </div>
+
+              <p className="rg-hero-footnote">
+                Run privately with local Ollama models, or connect OpenAI, Gemini, or Anthropic keys.
+              </p>
             </div>
 
-            <p className="rg-hero-footnote">
-              Run privately with local Ollama models, or connect OpenAI, Gemini, or Anthropic keys.
-            </p>
-          </div>
-
-          <div className="rg-hero-preview-slot" aria-label="Interactive ResearchGraph workspace preview">
-            <HeroGraphPreview />
+            <div className="rg-hero-preview-slot" aria-label="Interactive ResearchGraph workspace preview">
+              <HeroGraphPreview />
+            </div>
           </div>
         </section>
 
