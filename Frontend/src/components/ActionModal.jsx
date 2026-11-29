@@ -89,6 +89,7 @@ export default function ActionModal({ mode, onClose, onSubmit, isSubmitting }) {
   const [tagsInput, setTagsInput] = useState('');
   const [content, setContent] = useState('');
   const [autoApprove, setAutoApprove] = useState(false);
+  const [runAutopilot, setRunAutopilot] = useState(mode === 'paper');
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
   const [isUploadingPdf, setIsUploadingPdf] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -114,7 +115,11 @@ export default function ActionModal({ mode, onClose, onSubmit, isSubmitting }) {
   }, [onClose, isSubmitting]);
 
   const trimmedPrimary = primaryValue.trim();
-  const canSubmit = trimmedPrimary.length > 0 && !isSubmitting && !isFetchingUrl && !isUploadingPdf;
+  const canSubmit =
+    (trimmedPrimary.length > 0 || urlValue.trim().length > 0) &&
+    !isSubmitting &&
+    !isFetchingUrl &&
+    !isUploadingPdf;
 
   const handlePdfUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -206,10 +211,11 @@ export default function ActionModal({ mode, onClose, onSubmit, isSubmitting }) {
         .map((t) => t.trim())
         .filter(Boolean);
       onSubmit({
-        title: trimmedPrimary,
+        title: trimmedPrimary || urlValue.trim(),
         url: urlValue.trim(),
         content: content.trim(),
         tags: parsedTags,
+        runAutopilot: mode === 'paper' && runAutopilot,
       });
     }
   };
@@ -429,6 +435,27 @@ export default function ActionModal({ mode, onClose, onSubmit, isSubmitting }) {
                   disabled={isSubmitting}
                 />
               </div>
+              {mode === 'paper' && (
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '12.5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={runAutopilot}
+                    onChange={(e) => setRunAutopilot(e.target.checked)}
+                    disabled={isSubmitting}
+                  />
+                  <span>
+                    Auto-research internet refs &amp; build verified Sandbox IDE demo
+                  </span>
+                </label>
+              )}
             </>
           )}
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ReactFlow,
@@ -30,15 +30,20 @@ import {
   AlertCircle,
   Bot,
   ChevronDown,
+  ChevronRight,
   ExternalLink,
+  Eye,
   FolderPlus,
   Hand,
   List,
   MessageSquare,
+  Mic,
+  MicOff,
   Minus,
   MoreHorizontal,
   MousePointer2,
   Plus,
+  Square,
   Tag,
   ThumbsDown,
   ThumbsUp,
@@ -49,6 +54,7 @@ import {
   Share2,
   Terminal,
   Code2,
+  Users,
   WifiOff,
 } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
@@ -71,6 +77,84 @@ const LAYOUT_GROUP_ORDER = [
   ['experiment', 'error_fix'],
   ['result'],
 ];
+
+const SEMANTIC_EDGE_LABELS = {
+  cites: 'References',
+  references: 'References',
+  related_paper: 'References',
+  extends: 'Extends research',
+  extends_research: 'Extends research',
+  contradicts: 'Contradicts findings',
+  contradicts_findings: 'Contradicts findings',
+  implements: 'Implements methodology',
+  implements_methodology: 'Implements methodology',
+  reference_repo: 'Implements methodology',
+  reproduces: 'Reproduces results',
+  reproduces_results: 'Reproduces results',
+  produced: 'Produces output',
+  produces_output: 'Produces output',
+  depends_on: 'Depends on experiment',
+  depends_on_experiment: 'Depends on experiment',
+  uses_dataset: 'Uses dataset',
+  relates_to: 'Related to',
+};
+
+function formatEdgeLabel(rawLabel) {
+  const cleaned = String(rawLabel || '').trim();
+  if (!cleaned) return 'Related to';
+  const key = cleaned.toLowerCase().replace(/\s+/g, '_');
+  if (SEMANTIC_EDGE_LABELS[key]) return SEMANTIC_EDGE_LABELS[key];
+  return cleaned.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function formatFriendlyActionTitle(log) {
+  const raw = String(log?.action || '').trim();
+  const match = raw.match(/^\[([^\]]+)\]\s*(.*)$/);
+  if (!match) return raw || 'Workspace action';
+  const tag = match[1].toUpperCase();
+  const rest = match[2] || '';
+  if (tag.startsWith('CREATE ')) {
+    const kind = tag.replace('CREATE ', '').toLowerCase();
+    return `Add ${kind}: ${rest}`;
+  }
+  if (tag === 'ADD RELATED PAPER') return `Add reference paper: ${rest}`;
+  if (tag === 'ADD GITHUB REPO') return `Link code repository: ${rest}`;
+  if (tag === 'UPDATE NODE') return `Update node: ${rest}`;
+  if (tag === 'CONNECT') return `Connect nodes (${rest})`;
+  if (tag === 'BUILD SANDBOX') return `Prepare sandbox: ${rest}`;
+  if (tag === 'RUN EXPERIMENT' || tag === 'SANDBOX RUN') return `Run experiment: ${rest}`;
+  if (tag === 'WRITE FILE') return `Write sandbox file: ${rest}`;
+  if (tag === 'RUN SCRIPT') return `Run script: ${rest}`;
+  if (tag === 'INSTALL DEPS') return 'Install dependencies';
+  return rest || raw;
+}
+
+function summarizeActionGroup(actionLogs) {
+  let papers = 0;
+  let datasets = 0;
+  let code = 0;
+  let experiments = 0;
+  let updates = 0;
+  actionLogs.forEach((l) => {
+    const act = String(l.action || '').toUpperCase();
+    if (act.includes('PAPER')) papers += 1;
+    else if (act.includes('DATASET')) datasets += 1;
+    else if (act.includes('CODE') || act.includes('REPO') || act.includes('SANDBOX') || act.includes('WRITE FILE')) code += 1;
+    else if (act.includes('EXPERIMENT') || act.includes('RESULT') || act.includes('RUN SCRIPT')) experiments += 1;
+    else updates += 1;
+  });
+  const parts = [];
+  if (papers) parts.push(`${papers} paper${papers > 1 ? 's' : ''}`);
+  if (datasets) parts.push(`${datasets} dataset${datasets > 1 ? 's' : ''}`);
+  if (code) parts.push(`${code} code/sandbox step${code > 1 ? 's' : ''}`);
+  if (experiments) parts.push(`${experiments} experiment${experiments > 1 ? 's' : ''}`);
+  if (updates) parts.push(`${updates} update${updates > 1 ? 's' : ''}`);
+  const summaryList = parts.length > 0 ? parts.join(', ') : `${actionLogs.length} workspace actions`;
+  const hasPending = actionLogs.some((l) => l.approval_status === 'pending');
+  return hasPending
+    ? `Prepared ${summaryList} for your review before applying to the research graph.`
+    : `Updated your research graph with ${summaryList}.`;
+}
 
 function getOptionalAuthHeaders() {
   try {
@@ -165,6 +249,18 @@ export default function WorkspaceCanvas() {
   const [llmConfig, setLlmConfig] = useState(getLLMConfig);
   const [isEngineModalOpen, setIsEngineModalOpen] = useState(false);
   const [isSandboxOpen, setIsSandboxOpen] = useState(false);
+  const [sandboxPaperNodeId, setSandboxPaperNodeId] = useState('');
+  const [sandboxNodeId, setSandboxNodeId] = useState('');
+  const [sandboxNodeTitle, setSandboxNodeTitle] = useState('');
+  const [chatInput, setChatInput] = useState('');
+  const [chatAutoApprove, setChatAutoApprove] = useState(false);
+  const [isChatSending, setIsChatSending] = useState(false);
+  const [isEditingNode, setIsEditingNode] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editUrl, setEditUrl] = useState('');
+  const [editContent, setEditContent] = useState('');
+  const [editMetadata, setEditMetadata] = useState('');
+  const [isSavingNode, setIsSavingNode] = useState(false);
   const [liveCursors, setLiveCursors] = useState({});
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [nextSuggestions, setNextSuggestions] = useState(null);
@@ -180,6 +276,35 @@ export default function WorkspaceCanvas() {
   const [shareMeta, setShareMeta] = useState(null);
   const [isRefreshingShare, setIsRefreshingShare] = useState(false);
   const [openTopMenu, setOpenTopMenu] = useState(null);
+  const [sidebarWidth, setSidebarWidth] = useState(380);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const [expandedActionGroups, setExpandedActionGroups] = useState({});
+  const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
+  const [mobilePane, setMobilePane] = useState('canvas');
+  const [isListening, setIsListening] = useState(false);
+  const [ratedLogs, setRatedLogs] = useState({});
+  const chatAbortRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const supportsVoice = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  const startSidebarResize = useCallback((e) => {
+    e.preventDefault();
+    setIsResizingSidebar(true);
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    const handleMouseMove = (moveEvent) => {
+      const delta = startX - moveEvent.clientX;
+      const next = Math.max(320, Math.min(580, startWidth + delta));
+      setSidebarWidth(next);
+    };
+    const handleMouseUp = () => {
+      setIsResizingSidebar(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  }, [sidebarWidth]);
 
   useEffect(() => {
     if (!openTopMenu) return undefined;
@@ -232,6 +357,13 @@ export default function WorkspaceCanvas() {
     [workspaceId, queueOfflineMutation]
   );
 
+  const openSandboxForNode = useCallback((nodeId = '', linkedPaperId = '', nodeTitle = '') => {
+    setSandboxNodeId(nodeId || '');
+    setSandboxPaperNodeId(linkedPaperId || '');
+    setSandboxNodeTitle(nodeTitle || '');
+    setIsSandboxOpen(true);
+  }, []);
+
   // Helper to format a DB node into a custom ResearchNode
   const formatNode = useCallback(
     (n) => {
@@ -247,14 +379,16 @@ export default function WorkspaceCanvas() {
           url: n.url || '',
           content: n.content,
           metadata: n.metadata_json,
+          paperNodeId: metaObj.paper_node_id || '',
           tags: tryParseJsonArray(n.tags_json),
           groupId: n.group_id || '',
           commentsCount: comments.length,
           onDelete: deleteNode,
+          onOpenSandbox: (nid, pid) => openSandboxForNode(nid, pid, n.title),
         },
       };
     },
-    [deleteNode]
+    [deleteNode, openSandboxForNode]
   );
 
   // Helper to reload nodes and edges from DB (with offline cache fallback)
@@ -485,7 +619,7 @@ export default function WorkspaceCanvas() {
     });
   }, []);
 
-  // Save new edge when connected
+  // Save new edge when connected, then ask AI to review & suggest semantic label (HITL)
   const onConnect = useCallback(
     async (params) => {
       if (!workspaceId) return;
@@ -511,12 +645,36 @@ export default function WorkspaceCanvas() {
           eds
         )
       );
+
+      if (navigator.onLine && saved?.id) {
+        fetch(`${API}/workspaces/${workspaceId}/edges/review`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
+          body: JSON.stringify({
+            edge_id: saved.id,
+            source_id: params.source,
+            target_id: params.target,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((rev) => {
+            if (rev?.log_id) {
+              fetchAgentData();
+              setSidebarTab('activity');
+              setToast({
+                message: `AI reviewed connection — approve '${rev.suggested_label}' in Activity.`,
+                type: 'success',
+              });
+            }
+          })
+          .catch(() => {});
+      }
     },
-    [workspaceId]
+    [workspaceId, fetchAgentData]
   );
 
   // Submit handler for ActionModal (Add Paper/Question/Note/Group, Ask "What If", or AI Harness)
-  const handleModalSubmit = async ({ title, url, content, tags, question, goal, autoApprove }) => {
+  const handleModalSubmit = async ({ title, url, content, tags, question, goal, autoApprove, runAutopilot }) => {
     if (!workspaceId || !modalMode || isModalSubmitting) return;
     setIsModalSubmitting(true);
     if (modalMode === 'what_if') {
@@ -599,6 +757,49 @@ export default function WorkspaceCanvas() {
           if (!res.ok) throw new Error('Failed');
           const saved = await res.json();
           setNodes((nds) => [...nds, formatNode(saved)]);
+
+          if (modalMode === 'paper' && runAutopilot && navigator.onLine && saved?.id) {
+            setToast({
+              message: 'Paper added — researching internet refs & building verified Sandbox IDE...',
+              type: 'success',
+            });
+            fetch(`${API}/workspaces/${workspaceId}/sandbox/autopilot`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
+              body: JSON.stringify({ node_id: saved.id }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then(async (autoRes) => {
+                if (autoRes) {
+                  await refreshGraph(workspaceId);
+                  await fetchAgentData();
+                  setSidebarTab('activity');
+                  setToast({
+                    message: `Sandbox demo built & linked! Review ${autoRes.queued_suggestions || 0} related discoveries in Activity.`,
+                    type: 'success',
+                  });
+                }
+              })
+              .catch(() => {});
+          } else if (url && nodes.length > 0 && navigator.onLine && saved?.id) {
+            fetch(`${API}/workspaces/${workspaceId}/nodes/${saved.id}/auto-connect`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
+              body: JSON.stringify({ auto_approve: false }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((linkRes) => {
+                if (linkRes?.log_id) {
+                  fetchAgentData();
+                  setSidebarTab('activity');
+                  setToast({
+                    message: `AI proposed linking this URL node (${linkRes.edge_label}) — review in Activity.`,
+                    type: 'success',
+                  });
+                }
+              })
+              .catch(() => {});
+          }
         } catch {
           const tempId = `offline_${Date.now()}`;
           setNodes((nds) => [...nds, formatNode({ id: tempId, ...nodePayload })]);
@@ -612,6 +813,114 @@ export default function WorkspaceCanvas() {
     } finally {
       setIsModalSubmitting(false);
       setIsRunningWhatIf(false);
+    }
+  };
+
+  const handleSendChat = async (e) => {
+    e?.preventDefault?.();
+    const promptText = chatInput.trim();
+    if (!promptText || !workspaceId || isChatSending) return;
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+    }
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    setIsChatSending(true);
+    try {
+      const res = await fetch(`${API}/workspaces/${workspaceId}/agents/dispatch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
+        signal: controller.signal,
+        body: JSON.stringify({
+          goal: promptText,
+          auto_approve: Boolean(chatAutoApprove),
+          selected_node_id: selectedNode?.id || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.error) {
+        setToast({ message: data?.error || data?.detail || 'AI chat request failed.', type: 'error' });
+        return;
+      }
+      setChatInput('');
+      await refreshGraph(workspaceId);
+      await fetchAgentData();
+      if (data.proposed_count > 0 && !chatAutoApprove) {
+        setToast({
+          message: `Assistant prepared ${data.proposed_count} change(s) for review.`,
+          type: 'success',
+        });
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        setToast({ message: 'Stopped assistant run.', type: 'success' });
+      } else {
+        setToast({ message: 'Could not reach AI agent endpoint.', type: 'error' });
+      }
+    } finally {
+      chatAbortRef.current = null;
+      setIsChatSending(false);
+    }
+  };
+
+  const handleStopChat = () => {
+    if (chatAbortRef.current) {
+      chatAbortRef.current.abort();
+      chatAbortRef.current = null;
+    }
+  };
+
+  const toggleVoiceInput = () => {
+    if (!supportsVoice) return;
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      return;
+    }
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new SpeechRec();
+    rec.lang = 'en-US';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (transcript) {
+        setChatInput((prev) => (prev ? `${prev.trim()} ${transcript}` : transcript));
+      }
+    };
+    rec.onerror = () => setIsListening(false);
+    rec.onend = () => setIsListening(false);
+    recognitionRef.current = rec;
+    setIsListening(true);
+    rec.start();
+  };
+
+  useEffect(() => {
+    setIsEditingNode(false);
+    if (selectedNode) {
+      setEditTitle(selectedNode.data?.title || '');
+      setEditUrl(selectedNode.data?.url || '');
+      setEditContent(selectedNode.data?.content || '');
+      setEditMetadata(selectedNode.data?.metadata || '{}');
+    }
+  }, [selectedNode]);
+
+  const handleSaveInspectorEdits = async (e) => {
+    e.preventDefault();
+    if (!selectedNode || isSavingNode) return;
+    setIsSavingNode(true);
+    try {
+      await patchNode(selectedNode.id, {
+        title: editTitle.trim() || selectedNode.data?.title,
+        url: editUrl.trim(),
+        content: editContent,
+        metadata_json: editMetadata.trim() || '{}',
+      });
+      setIsEditingNode(false);
+      setToast({ message: 'Saved node code, parameters, and details.', type: 'success' });
+    } finally {
+      setIsSavingNode(false);
     }
   };
 
@@ -858,6 +1167,32 @@ export default function WorkspaceCanvas() {
     }
   };
 
+  const handleApproveAll = async () => {
+    if (!workspaceId || pendingLogId !== null) return;
+    setPendingLogId('all');
+    try {
+      const res = await fetch(`${API}/workspaces/${workspaceId}/logs/approve-all`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setToast({ message: data?.detail || 'Approve all failed.', type: 'error' });
+        return;
+      }
+      await refreshGraph(workspaceId);
+      await fetchAgentData();
+      setToast({
+        message: `Approved and connected ${data.approved_count || 0} action(s).`,
+        type: 'success',
+      });
+    } catch {
+      setToast({ message: 'Failed to approve all actions.', type: 'error' });
+    } finally {
+      setPendingLogId(null);
+    }
+  };
+
   // Workflow 1: Trigger Reader & Clusterer Agents via configured LLM
   const runAnalyze = async () => {
     if (!workspaceId || isAnalyzing) return;
@@ -898,39 +1233,76 @@ export default function WorkspaceCanvas() {
     }
   };
 
-  // Tidy / Auto-Layout existing nodes into clean non-overlapping rows by workflow stage
+  // Edge-aware DAG Auto-Layout: flows upstream roots left-to-right into connected downstream nodes
   const autoLayout = async () => {
     if (nodes.length === 0 || isTidyingLayout) return;
     setIsTidyingLayout(true);
     try {
-      const buckets = [...LAYOUT_GROUP_ORDER.map(() => []), []];
+      const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+      const incomingCount = new Map(nodes.map((n) => [n.id, 0]));
+      const outgoing = new Map(nodes.map((n) => [n.id, []]));
+
+      edges.forEach((edge) => {
+        if (nodeMap.has(edge.source) && nodeMap.has(edge.target)) {
+          incomingCount.set(edge.target, (incomingCount.get(edge.target) || 0) + 1);
+          outgoing.get(edge.source).push(edge.target);
+        }
+      });
+
+      const layerById = new Map();
+      const queue = [];
+      nodes.forEach((n) => {
+        if ((incomingCount.get(n.id) || 0) === 0) {
+          layerById.set(n.id, 0);
+          queue.push(n.id);
+        }
+      });
+
+      // Fallback if cyclic or all connected
+      if (queue.length === 0 && nodes.length > 0) {
+        layerById.set(nodes[0].id, 0);
+        queue.push(nodes[0].id);
+      }
+
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        const curLayer = layerById.get(cur) || 0;
+        (outgoing.get(cur) || []).forEach((nxt) => {
+          const prevLayer = layerById.get(nxt);
+          if (prevLayer === undefined || curLayer + 1 > prevLayer) {
+            layerById.set(nxt, Math.min(curLayer + 1, 6));
+            queue.push(nxt);
+          }
+        });
+      }
+
+      const layerBuckets = new Map();
       nodes.forEach((node) => {
-        const t = node.data?.type || 'note';
-        const groupIdx = LAYOUT_GROUP_ORDER.findIndex((types) => types.includes(t));
-        buckets[groupIdx === -1 ? buckets.length - 1 : groupIdx].push(node);
+        const layer = layerById.has(node.id)
+          ? layerById.get(node.id)
+          : Math.max(0, LAYOUT_GROUP_ORDER.findIndex((types) => types.includes(node.data?.type || 'note')));
+        if (!layerBuckets.has(layer)) layerBuckets.set(layer, []);
+        layerBuckets.get(layer).push(node);
       });
 
       const updates = [];
-      let currentY = 80;
-      const startX = 120;
-      const colStep = 300;
-      const rowStep = 180;
-      const maxCols = 4;
+      const startX = 100;
+      const startY = 80;
+      const colStep = 340;
+      const rowStep = 215;
 
-      buckets.forEach((group) => {
-        if (group.length === 0) return;
-        group.forEach((node, idx) => {
-          const col = idx % maxCols;
-          const row = Math.floor(idx / maxCols);
-          updates.push({
-            id: node.id,
-            pos_x: startX + col * colStep,
-            pos_y: currentY + row * rowStep,
+      Array.from(layerBuckets.keys())
+        .sort((a, b) => a - b)
+        .forEach((colIdx) => {
+          const colNodes = layerBuckets.get(colIdx) || [];
+          colNodes.forEach((node, rowIdx) => {
+            updates.push({
+              id: node.id,
+              pos_x: startX + colIdx * colStep,
+              pos_y: startY + rowIdx * rowStep,
+            });
           });
         });
-        const rowsUsed = Math.ceil(group.length / maxCols);
-        currentY += rowsUsed * rowStep;
-      });
 
       const posMap = new Map(updates.map((u) => [u.id, { x: u.pos_x, y: u.pos_y }]));
       setNodes((nds) =>
@@ -950,7 +1322,7 @@ export default function WorkspaceCanvas() {
         )
       );
 
-      rfInstance?.fitView({ padding: 0.2, duration: 250 });
+      rfInstance?.fitView({ padding: 0.18, duration: 280 });
     } catch {
       setToast({ message: 'Failed to save auto-layout positions.', type: 'error' });
     } finally {
@@ -1185,31 +1557,28 @@ export default function WorkspaceCanvas() {
 
   const displayedEdges = useMemo(() => {
     const isDark = theme === 'dark';
-    const labelProps = {
-      labelBgStyle: {
-        fill: isDark ? '#121215' : '#FFFFFF',
-        stroke: isDark ? '#27272A' : '#E5E0D8',
-        strokeWidth: 1,
-      },
-      labelBgPadding: [6, 4],
-      labelBgBorderRadius: 999,
-      labelStyle: {
-        fontFamily: 'JetBrains Mono',
-        fontSize: 11,
-        fill: isDark ? '#D4D4D8' : '#44403C',
-      },
-    };
+    const selectedId = selectedNode?.id || null;
     return edges.map((edge) => {
       const isAi = Boolean(edge.data?.isAiSuggested);
-      const strokeColor = isDark ? '#71717A' : '#6B7280';
+      const isConnectedToSelected =
+        Boolean(selectedId) && (edge.source === selectedId || edge.target === selectedId);
+      const strokeColor = isConnectedToSelected
+        ? isDark
+          ? '#818CF8'
+          : '#4F46E5'
+        : isDark
+          ? '#52525B'
+          : '#A1A1AA';
       const hiddenByTimeline = timelineVisibleIds
         ? !timelineVisibleIds.has(edge.source) || !timelineVisibleIds.has(edge.target)
         : false;
+      const semanticLabel = formatEdgeLabel(edge.label);
       return {
         ...edge,
+        label: semanticLabel,
         hidden: hiddenByTimeline,
-        type: 'default',
-        animated: isAi,
+        type: 'smoothstep',
+        animated: isConnectedToSelected,
         markerEnd: {
           type: MarkerType.ArrowClosed,
           width: 14,
@@ -1218,18 +1587,43 @@ export default function WorkspaceCanvas() {
         },
         style: {
           stroke: strokeColor,
-          strokeWidth: 1.5,
-          ...(isAi ? { strokeDasharray: '5 5' } : {}),
+          strokeWidth: isConnectedToSelected ? 2 : 1.5,
+          ...(isAi && !isConnectedToSelected ? { strokeDasharray: '4 4' } : {}),
         },
-        ...labelProps,
+        labelBgStyle: {
+          fill: isDark ? '#121216' : '#FFFFFF',
+          stroke: isConnectedToSelected
+            ? isDark
+              ? '#4F46E5'
+              : '#C7D2FE'
+            : isDark
+              ? '#27272A'
+              : '#E4E4E7',
+          strokeWidth: 1,
+        },
+        labelBgPadding: [7, 3],
+        labelBgBorderRadius: 6,
+        labelStyle: {
+          fontFamily: 'Inter, sans-serif',
+          fontSize: 11,
+          fontWeight: 500,
+          fill: isConnectedToSelected
+            ? isDark
+              ? '#C7D2FE'
+              : '#4338CA'
+            : isDark
+              ? '#A1A1AA'
+              : '#71717A',
+        },
       };
     });
-  }, [edges, theme, timelineVisibleIds]);
+  }, [edges, theme, timelineVisibleIds, selectedNode]);
 
-  const hasPendingApproval = useMemo(
-    () => logs.some((log) => log.approval_status === 'pending'),
+  const pendingCount = useMemo(
+    () => logs.filter((log) => log.approval_status === 'pending').length,
     [logs]
   );
+  const hasPendingApproval = pendingCount > 0;
 
   const inspectorType = selectedNode?.data?.type || 'note';
   const inspectorStyle = selectedNode ? getNodeTypeStyle(inspectorType) : null;
@@ -1431,28 +1825,16 @@ export default function WorkspaceCanvas() {
         </div>
 
         <div className="rg-topbar-group">
-          <button
-            type="button"
-            className="rg-btn rg-btn-accent"
-            onClick={() => {
-              setOpenTopMenu(null);
-              setModalMode('harness');
-            }}
-          >
-            <Bot size={15} strokeWidth={1.6} />
-            <span>Agent Harness</span>
-          </button>
-
           <div className="rg-topbar-dropdown">
             <button
               type="button"
-              className="rg-btn rg-btn-secondary"
+              className="rg-btn rg-btn-primary"
               onClick={() => setOpenTopMenu((prev) => (prev === 'run' ? null : 'run'))}
               aria-expanded={openTopMenu === 'run'}
             >
-              <FlaskConical size={15} strokeWidth={1.6} />
+              <Play size={13} strokeWidth={2} />
               <span>Run</span>
-              <ChevronDown size={13} strokeWidth={1.6} />
+              <ChevronDown size={13} strokeWidth={1.8} />
             </button>
             {openTopMenu === 'run' && (
               <div className="rg-topbar-menu" role="menu">
@@ -1535,48 +1917,23 @@ export default function WorkspaceCanvas() {
             }}
             title="Open persistent Python Research Sandbox IDE"
           >
-            <Code2 size={15} strokeWidth={1.6} />
+            <Code2 size={14} strokeWidth={1.7} />
             <span>Sandbox IDE</span>
-          </button>
-
-          <button
-            type="button"
-            className="rg-btn rg-btn-secondary"
-            onClick={() => {
-              setOpenTopMenu(null);
-              handleShareWorkspace(false);
-            }}
-            title="Share a snapshot copy of this workspace"
-          >
-            <Share2 size={15} strokeWidth={1.6} />
-            <span>Share</span>
           </button>
 
           <div className="rg-topbar-dropdown">
             <button
               type="button"
-              className="rg-btn rg-btn-secondary rg-btn-icon"
+              className="rg-btn rg-btn-ghost rg-btn-icon"
               onClick={() => setOpenTopMenu((prev) => (prev === 'more' ? null : 'more'))}
               aria-expanded={openTopMenu === 'more'}
-              aria-label="Workspace actions"
-              title="Workspace actions"
+              aria-label="Workspace actions and settings"
+              title="More actions & settings"
             >
-              <MoreHorizontal size={16} strokeWidth={1.6} />
+              <MoreHorizontal size={16} strokeWidth={1.7} />
             </button>
             {openTopMenu === 'more' && (
               <div className="rg-topbar-menu" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="rg-topbar-menu-item"
-                  onClick={() => {
-                    setOpenTopMenu(null);
-                    handleOpenTimeline();
-                  }}
-                >
-                  <History size={15} strokeWidth={1.6} />
-                  <span>Timeline</span>
-                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -1588,7 +1945,31 @@ export default function WorkspaceCanvas() {
                   }}
                 >
                   <LayoutGrid size={15} strokeWidth={1.6} />
-                  <span>Auto-Layout</span>
+                  <span>Auto-Layout Graph</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rg-topbar-menu-item"
+                  onClick={() => {
+                    setOpenTopMenu(null);
+                    handleShareWorkspace(false);
+                  }}
+                >
+                  <Share2 size={15} strokeWidth={1.6} />
+                  <span>Share Snapshot</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rg-topbar-menu-item"
+                  onClick={() => {
+                    setOpenTopMenu(null);
+                    handleOpenTimeline();
+                  }}
+                >
+                  <History size={15} strokeWidth={1.6} />
+                  <span>Evolution Timeline</span>
                 </button>
                 <button
                   type="button"
@@ -1602,7 +1983,43 @@ export default function WorkspaceCanvas() {
                   <Download size={15} strokeWidth={1.6} />
                   <span>Export Markdown</span>
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rg-topbar-menu-item"
+                  onClick={() => {
+                    setOpenTopMenu(null);
+                    setIsTeamModalOpen(true);
+                  }}
+                >
+                  <Users size={15} strokeWidth={1.6} />
+                  <span>Research Team ({agents.length})</span>
+                </button>
                 <div className="rg-topbar-menu-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rg-topbar-menu-item"
+                  onClick={() => {
+                    setOpenTopMenu(null);
+                    setIsTeamModalOpen(true);
+                  }}
+                >
+                  <Users size={15} strokeWidth={1.6} />
+                  <span>Specialists ({agents.filter((a) => a.is_active).length})</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rg-topbar-menu-item"
+                  onClick={() => {
+                    setOpenTopMenu(null);
+                    setModalMode('harness');
+                  }}
+                >
+                  <Bot size={15} strokeWidth={1.6} />
+                  <span>Advanced: Agent Prompt</span>
+                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -1614,10 +2031,27 @@ export default function WorkspaceCanvas() {
                   }}
                 >
                   <RotateCcw size={15} strokeWidth={1.6} />
-                  <span>{isResettingDemo ? 'Resetting...' : 'Reset Demo'}</span>
+                  <span>{isResettingDemo ? 'Resetting...' : 'Reset Workspace'}</span>
                 </button>
               </div>
             )}
+          </div>
+
+          <div className="rg-mobile-switch" role="group" aria-label="Workspace Pane">
+            <button
+              type="button"
+              className={`rg-view-switch-btn ${mobilePane === 'canvas' ? 'is-active' : ''}`}
+              onClick={() => setMobilePane('canvas')}
+            >
+              <span>Canvas</span>
+            </button>
+            <button
+              type="button"
+              className={`rg-view-switch-btn ${mobilePane === 'chat' ? 'is-active' : ''}`}
+              onClick={() => setMobilePane('chat')}
+            >
+              <span>Assistant</span>
+            </button>
           </div>
 
           {(isOffline || offlineQueueCount > 0) && (
@@ -1629,17 +2063,17 @@ export default function WorkspaceCanvas() {
           <span className="rg-divider" aria-hidden="true" />
           <button
             type="button"
-            className="rg-btn rg-btn-secondary rg-engine-pill-btn"
+            className="rg-btn rg-btn-ghost"
             onClick={() => setIsEngineModalOpen(true)}
             title="Configure AI Engine"
+            style={{ fontSize: '12px', color: 'var(--text-secondary)' }}
           >
             <span className="rg-engine-pill-dot" aria-hidden="true" />
-            <Cpu size={14} strokeWidth={1.6} aria-hidden="true" />
-            <span>{PROVIDERS[llmConfig.provider]?.shortLabel || 'Local Llama'}</span>
+            <span>{PROVIDERS[llmConfig.provider]?.shortLabel || 'Gemini'}</span>
           </button>
           <button
             type="button"
-            className="rg-btn rg-btn-secondary rg-btn-icon"
+            className="rg-btn rg-btn-ghost rg-btn-icon"
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -1654,7 +2088,7 @@ export default function WorkspaceCanvas() {
       </header>
 
       {/* Main Content: Canvas + Agent Control Sidebar */}
-      <div className="rg-main">
+      <div className="rg-main" data-mobile-pane={mobilePane}>
         {/* Interactive Canvas / Topic / Grid Views */}
         <div className="rg-canvas-wrap">
           {viewMode === 'topic' && (
@@ -1785,6 +2219,12 @@ export default function WorkspaceCanvas() {
               selectionOnDrag={canvasTool === 'select'}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
+              onNodeDoubleClick={(_, node) => {
+                const nt = node?.data?.type;
+                if (nt === 'code' || nt === 'experiment') {
+                  openSandboxForNode(node.id, node.data?.paperNodeId || '', node.data?.title || '');
+                }
+              }}
               onNodesDelete={onNodesDelete}
               onEdgesDelete={onEdgesDelete}
               onNodeDragStop={onNodeDragStop}
@@ -1794,17 +2234,17 @@ export default function WorkspaceCanvas() {
               fitView
             >
               <Background
-                variant={BackgroundVariant.Lines}
-                color={theme === 'dark' ? '#1E1E24' : '#EAECEF'}
-                gap={28}
-                lineWidth={1}
+                variant={BackgroundVariant.Dots}
+                color={theme === 'dark' ? '#27272A' : '#EAEAEA'}
+                gap={24}
+                size={1.25}
               />
               <MiniMap
                 position="bottom-right"
                 pannable
                 zoomable
                 nodeColor={(node) => getNodeColor(node.data?.type, theme)}
-                maskColor={theme === 'dark' ? 'rgba(9, 9, 11, 0.72)' : 'rgba(247, 245, 240, 0.72)'}
+                maskColor={theme === 'dark' ? 'rgba(11, 11, 14, 0.72)' : 'rgba(250, 250, 250, 0.78)'}
               />
             </ReactFlow>
           )}
@@ -1829,6 +2269,16 @@ export default function WorkspaceCanvas() {
                   aria-label="Hand pan tool"
                 >
                   <Hand size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="rg-tool-btn"
+                  disabled={nodes.length === 0 || isTidyingLayout}
+                  onClick={autoLayout}
+                  title="Auto-layout connected graph"
+                  aria-label="Auto-layout graph"
+                >
+                  <LayoutGrid size={15} />
                 </button>
               </div>
               <div className="rg-floating-pill" role="group" aria-label="Zoom controls">
@@ -1879,16 +2329,16 @@ export default function WorkspaceCanvas() {
                 gap: '6px',
               }}
             >
-              <MousePointer2 size={18} fill="#2196F3" color="#FFFFFF" />
+              <MousePointer2 size={18} fill="#4F46E5" color="#FFFFFF" />
               <div
                 style={{
-                  background: '#2196F3',
+                  background: '#4F46E5',
                   color: '#FFFFFF',
                   padding: '4px 10px',
                   borderRadius: '999px',
                   fontSize: '11.5px',
-                  fontWeight: 600,
-                  boxShadow: '0 6px 16px rgba(33, 150, 243, 0.35)',
+                  fontWeight: 500,
+                  boxShadow: '0 6px 16px rgba(79, 70, 229, 0.28)',
                   whiteSpace: 'nowrap',
                 }}
               >
@@ -2082,6 +2532,106 @@ export default function WorkspaceCanvas() {
 
               <h3 className="rg-inspector-title">{selectedNode.data?.title}</h3>
 
+              {(inspectorType === 'paper' || inspectorType === 'code' || inspectorType === 'experiment') && (
+                <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-accent"
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    onClick={() => {
+                      if (inspectorType === 'paper') {
+                        openSandboxForNode('', selectedNode.id, selectedNode.data?.title || '');
+                      } else {
+                        openSandboxForNode(
+                          selectedNode.id,
+                          selectedNode.data?.paperNodeId || '',
+                          selectedNode.data?.title || ''
+                        );
+                      }
+                    }}
+                  >
+                    <Code2 size={14} strokeWidth={1.75} />
+                    <span>Open VS Code Sandbox</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-secondary"
+                    onClick={() => setIsEditingNode((v) => !v)}
+                  >
+                    <span>{isEditingNode ? 'Cancel' : 'Edit Node'}</span>
+                  </button>
+                </div>
+              )}
+
+              {inspectorType !== 'paper' && inspectorType !== 'code' && inspectorType !== 'experiment' && (
+                <div style={{ marginBottom: '10px' }}>
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-secondary"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    onClick={() => setIsEditingNode((v) => !v)}
+                  >
+                    <span>{isEditingNode ? 'Cancel Edit' : 'Edit Node Content & Parameters'}</span>
+                  </button>
+                </div>
+              )}
+
+              {isEditingNode && (
+                <form
+                  onSubmit={handleSaveInspectorEdits}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    marginBottom: '12px',
+                    padding: '10px',
+                    borderRadius: '8px',
+                    background: 'rgba(127,127,127,0.08)',
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="rg-input"
+                    style={{ fontSize: '12px', padding: '5px 8px' }}
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    placeholder="Node title"
+                  />
+                  <input
+                    type="text"
+                    className="rg-input"
+                    style={{ fontSize: '11.5px', padding: '5px 8px' }}
+                    value={editUrl}
+                    onChange={(e) => setEditUrl(e.target.value)}
+                    placeholder="URL (optional)"
+                  />
+                  <textarea
+                    className="rg-textarea"
+                    rows={4}
+                    style={{ fontSize: '11.5px', fontFamily: 'var(--font-mono)' }}
+                    value={editContent}
+                    onChange={(e) => setEditContent(e.target.value)}
+                    placeholder="Code, notes, or execution output..."
+                  />
+                  <textarea
+                    className="rg-textarea"
+                    rows={2}
+                    style={{ fontSize: '11px', fontFamily: 'var(--font-mono)' }}
+                    value={editMetadata}
+                    onChange={(e) => setEditMetadata(e.target.value)}
+                    placeholder='Parameters / Metadata JSON (e.g. {"k": 5})'
+                  />
+                  <button
+                    type="submit"
+                    className="rg-btn rg-btn-accent"
+                    disabled={isSavingNode}
+                    style={{ justifyContent: 'center' }}
+                  >
+                    <span>{isSavingNode ? 'Saving...' : 'Save Node Changes'}</span>
+                  </button>
+                </form>
+              )}
+
               {selectedNode.data?.url && (
                 <a
                   href={selectedNode.data.url}
@@ -2237,235 +2787,521 @@ export default function WorkspaceCanvas() {
           )}
         </div>
 
-        {/* Right-Hand Agent Control Sidebar (320px) */}
-        <aside className="rg-sidebar">
-          <div className="rg-sidebar-tabs-header">
-            <div className="rg-segmented-tabs" role="tablist" aria-label="Sidebar Views">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarTab === 'activity'}
-                className={`rg-tab-btn ${sidebarTab === 'activity' ? 'is-active' : ''}`}
-                onClick={() => setSidebarTab('activity')}
-              >
-                {hasPendingApproval && (
-                  <span className="rg-pending-dot" title="Pending approval" />
-                )}
-                <span>Activity</span>
-                <span className="rg-tab-count">({logs.length})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarTab === 'agents'}
-                className={`rg-tab-btn ${sidebarTab === 'agents' ? 'is-active' : ''}`}
-                onClick={() => setSidebarTab('agents')}
-              >
-                <span>Agents</span>
-                <span className="rg-tab-count">({agents.length})</span>
-              </button>
+        {/* Right-Hand Resizable Conversational Assistant Sidebar */}
+        <aside
+          className="rg-sidebar"
+          style={{ width: `${sidebarWidth}px` }}
+          aria-label="Research Assistant Chat"
+        >
+          <div
+            className={`rg-sidebar-resizer ${isResizingSidebar ? 'is-dragging' : ''}`}
+            onMouseDown={startSidebarResize}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize assistant panel"
+            title="Drag to resize panel"
+          />
+
+          <div
+            className="rg-sidebar-tabs-header"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <Sparkles size={15} strokeWidth={1.8} style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+              <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-ink)' }}>
+                Research Assistant
+              </span>
             </div>
-          </div>
-
-          <div className="rg-sidebar-scroll">
-            {sidebarTab === 'activity' ? (
-              <section aria-label="Live Activity Feed" role="tabpanel">
-                {logs.length === 0 ? (
-                  <div className="rg-empty-state">No agent activity yet.</div>
-                ) : (
-                  <div className="rg-card-stack">
-                    {logs.map((log) => {
-                      const isDecisionBusy = pendingLogId !== null;
-                      const isThisLogPending = pendingLogId === log.id;
-                      return (
-                        <div
-                          key={log.id}
-                          className={`rg-card ${log.approval_status === 'pending' ? 'rg-card-pending' : ''}`}
-                        >
-                          <div className="rg-log-header">
-                            <span className="rg-log-agent">{log.agent_name}</span>
-                            <span className={getLogPillClass(log.approval_status)}>
-                              {log.approval_status}
-                            </span>
-                          </div>
-                          <div className="rg-log-action">{log.action}</div>
-                          {log.reasoning && (
-                            <div className="rg-log-reasoning">
-                              Why: {log.reasoning}
-                            </div>
-                          )}
-                          {log.payload_json && log.payload_json !== '{}' && (
-                            <pre
-                              style={{
-                                fontFamily: 'var(--font-mono)',
-                                fontSize: '11px',
-                                background: 'rgba(127,127,127,0.1)',
-                                padding: '6px 8px',
-                                borderRadius: '6px',
-                                overflowX: 'auto',
-                                marginTop: '6px',
-                                whiteSpace: 'pre-wrap',
-                                wordBreak: 'break-word',
-                              }}
-                            >
-                              {log.payload_json}
-                            </pre>
-                          )}
-
-                          {/* Approve / Reject / Redirect buttons when pending */}
-                          {log.approval_status === 'pending' && (
-                            <>
-                              <div className="rg-decision-row">
-                                <button
-                                  type="button"
-                                  className="rg-decision-btn rg-decision-approve"
-                                  disabled={isDecisionBusy}
-                                  onClick={() => handleDecision(log.id, 'approved')}
-                                >
-                                  <Check size={14} strokeWidth={2} />
-                                  <span>{isThisLogPending ? 'Running...' : 'Approve'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="rg-decision-btn rg-decision-reject"
-                                  disabled={isDecisionBusy}
-                                  onClick={() => handleDecision(log.id, 'rejected')}
-                                >
-                                  <X size={14} strokeWidth={2} />
-                                  <span>Reject</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="rg-btn rg-btn-secondary"
-                                  style={{ padding: '4px 8px', fontSize: '11px' }}
-                                  disabled={isDecisionBusy}
-                                  onClick={() =>
-                                    setRedirectLogId((prev) => (prev === log.id ? null : log.id))
-                                  }
-                                >
-                                  Redirect
-                                </button>
-                              </div>
-                              {redirectLogId === log.id && (
-                                <form
-                                  onSubmit={(e) => {
-                                    e.preventDefault();
-                                    if (!redirectFeedback.trim()) return;
-                                    handleDecision(log.id, 'redirected', redirectFeedback);
-                                  }}
-                                  style={{ display: 'flex', gap: '6px', marginTop: '6px' }}
-                                >
-                                  <input
-                                    type="text"
-                                    className="rg-input"
-                                    style={{ padding: '4px 8px', fontSize: '11.5px' }}
-                                    value={redirectFeedback}
-                                    onChange={(e) => setRedirectFeedback(e.target.value)}
-                                    placeholder="Tell agent what to do instead..."
-                                  />
-                                  <button type="submit" className="rg-btn rg-btn-accent" style={{ padding: '4px 8px', fontSize: '11px' }}>
-                                    Send
-                                  </button>
-                                </form>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
+            {pendingCount > 1 ? (
+              <button
+                type="button"
+                className="rg-btn rg-btn-primary rg-btn-xs"
+                onClick={handleApproveAll}
+                disabled={pendingLogId !== null}
+                title="Approve and apply all proposed graph changes"
+              >
+                {pendingLogId === 'all' ? 'Applying...' : `Approve All (${pendingCount})`}
+              </button>
+            ) : hasPendingApproval ? (
+              <span className="rg-log-pill rg-log-pill-pending">
+                Review Needed
+              </span>
             ) : (
-              <section aria-label="Agent Team" role="tabpanel">
-                <form
-                  onSubmit={handleSpawnAgent}
-                  className="rg-card"
-                  style={{ marginBottom: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}
-                >
-                  <div style={{ fontSize: '12px', fontWeight: 400 }}>Spawn Specialist Agent</div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      type="text"
-                      className="rg-input"
-                      style={{ padding: '4px 8px', fontSize: '12px' }}
-                      value={newAgentName}
-                      onChange={(e) => setNewAgentName(e.target.value)}
-                      placeholder="Name (e.g. Citation Verifier)"
-                    />
-                    <input
-                      type="text"
-                      className="rg-input"
-                      style={{ padding: '4px 8px', fontSize: '12px', maxWidth: '95px' }}
-                      value={newAgentRole}
-                      onChange={(e) => setNewAgentRole(e.target.value)}
-                      placeholder="Role"
-                    />
-                    <button type="submit" className="rg-btn rg-btn-accent" style={{ padding: '4px 8px' }}>
-                      <Plus size={13} />
-                    </button>
-                  </div>
-                </form>
-                <div className="rg-card-stack">
-                  {agents.map((a) => (
-                    <div key={a.id} className="rg-card" style={{ opacity: a.is_active ? 1 : 0.55 }}>
-                      <div className="rg-agent-top">
-                        <span className="rg-agent-name">
-                          {a.name} {!a.is_active && '(Retired)'}
-                        </span>
-                        <span className="rg-rating-pill">
-                          <Star size={11} strokeWidth={2} fill="currentColor" aria-hidden="true" />
-                          <span>{Number(a.rating_score || 1).toFixed(1)}</span>
-                        </span>
-                      </div>
-                      <div className="rg-agent-meta" style={{ marginBottom: '6px' }}>
-                        <span>Role: {a.role} · {a.tasks_completed || 0} tasks</span>
-                        <span className={getStatusClass(a.status)}>
-                          {a.status}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <button
-                          type="button"
-                          className="rg-btn rg-btn-secondary"
-                          style={{ padding: '3px 7px', fontSize: '11px' }}
-                          onClick={() => handleRateAgent(a.id, 0.2)}
-                          title="Reward agent (+0.2)"
-                        >
-                          <ThumbsUp size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          className="rg-btn rg-btn-secondary"
-                          style={{ padding: '3px 7px', fontSize: '11px' }}
-                          onClick={() => handleRateAgent(a.id, -0.2)}
-                          title="Penalize agent (-0.2)"
-                        >
-                          <ThumbsDown size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          className="rg-btn rg-btn-secondary"
-                          style={{ padding: '3px 8px', fontSize: '11px', marginLeft: 'auto' }}
-                          onClick={() => handlePauseResumeAgent(a)}
-                        >
-                          {a.status === 'paused' ? 'Resume' : 'Pause'}
-                        </button>
-                        <button
-                          type="button"
-                          className="rg-btn rg-btn-secondary"
-                          style={{ padding: '3px 8px', fontSize: '11px' }}
-                          onClick={() => handleToggleAgentActive(a)}
-                        >
-                          {a.is_active ? 'Retire' : 'Reactivate'}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
+              <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-muted)' }}>
+                Ready
+              </span>
             )}
           </div>
+
+          <div className="rg-sidebar-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {(() => {
+              const filteredLogs = [...logs]
+                .reverse()
+                .filter((log) => {
+                  const act = log.action || '';
+                  if (
+                    act.startsWith('[CONTROLLER ROUTED]') ||
+                    act.startsWith('[CONTROLLER SPAWNED]') ||
+                    act.startsWith('[INTERNET:') ||
+                    act.startsWith('[TOOL:') ||
+                    act.startsWith('[CONTINUED COPY]')
+                  ) {
+                    return false;
+                  }
+                  return true;
+                });
+
+              if (filteredLogs.length === 0) {
+                return (
+                  <div className="rg-empty-state" style={{ marginTop: '20px', lineHeight: 1.55, fontSize: '13px' }}>
+                    Paste a paper URL or ask me to find related literature, link datasets and code repositories, or build a reproducible sandbox.
+                  </div>
+                );
+              }
+
+              const chatBlocks = [];
+              filteredLogs.forEach((log) => {
+                if (log.action === '[USER CHAT]') {
+                  chatBlocks.push({ kind: 'user', id: `u-${log.id}`, log });
+                } else if (log.action === '[AI CHAT]') {
+                  chatBlocks.push({ kind: 'ai', id: `a-${log.id}`, log });
+                } else {
+                  const prev = chatBlocks[chatBlocks.length - 1];
+                  if (prev && prev.kind === 'actions') {
+                    prev.items.push(log);
+                  } else {
+                    chatBlocks.push({ kind: 'actions', id: `act-${log.id}`, items: [log] });
+                  }
+                }
+              });
+
+              return chatBlocks.map((block) => {
+                if (block.kind === 'user') {
+                  return (
+                    <div
+                      key={block.id}
+                      style={{
+                        alignSelf: 'flex-end',
+                        maxWidth: '88%',
+                        padding: '10px 14px',
+                        borderRadius: '12px 12px 3px 12px',
+                        backgroundColor: 'var(--accent-primary)',
+                        color: 'var(--accent-primary-text)',
+                        fontSize: '14px',
+                        fontWeight: 400,
+                        lineHeight: 1.5,
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {block.log.reasoning}
+                    </div>
+                  );
+                }
+
+                if (block.kind === 'ai') {
+                  const agentLabel = block.log.agent_name || 'Research Assistant';
+                  const matchedAgent = agents.find((a) => a.name === block.log.agent_name);
+                  const vote = ratedLogs[block.id];
+                  return (
+                    <div key={block.id} style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignSelf: 'stretch' }}>
+                      <div
+                        style={{
+                          alignSelf: 'flex-start',
+                          maxWidth: '96%',
+                          padding: '2px 2px',
+                          color: 'var(--text-ink)',
+                          fontSize: '14px',
+                          fontWeight: 400,
+                          lineHeight: 1.58,
+                          wordBreak: 'break-word',
+                        }}
+                      >
+                        {block.log.reasoning}
+                      </div>
+                      <div className="rg-chat-feedback-row">
+                        <span>{agentLabel}</span>
+                        {matchedAgent && (
+                          <span className="rg-chat-feedback-actions">
+                            <button
+                              type="button"
+                              className={`rg-chat-feedback-btn ${vote === 'up' ? 'is-chosen' : ''}`}
+                              onClick={() => {
+                                setRatedLogs((prev) => ({ ...prev, [block.id]: 'up' }));
+                                handleRateAgent(matchedAgent.id, 0.2);
+                              }}
+                              title="Helpful response"
+                              aria-label="Mark helpful"
+                            >
+                              <ThumbsUp size={11} strokeWidth={1.8} />
+                            </button>
+                            <button
+                              type="button"
+                              className={`rg-chat-feedback-btn ${vote === 'down' ? 'is-chosen' : ''}`}
+                              onClick={() => {
+                                setRatedLogs((prev) => ({ ...prev, [block.id]: 'down' }));
+                                handleRateAgent(matchedAgent.id, -0.2);
+                              }}
+                              title="Needs improvement"
+                              aria-label="Mark needs improvement"
+                            >
+                              <ThumbsDown size={11} strokeWidth={1.8} />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                const actionItems = block.items;
+                const pendingItems = actionItems.filter((item) => item.approval_status === 'pending');
+                const hasPendingInGroup = pendingItems.length > 0;
+                const isExpanded =
+                  expandedActionGroups[block.id] !== undefined
+                    ? expandedActionGroups[block.id]
+                    : hasPendingInGroup && actionItems.length <= 4;
+                const naturalText = summarizeActionGroup(actionItems);
+                const statusText = hasPendingInGroup
+                  ? `${pendingItems.length} proposed change${pendingItems.length > 1 ? 's' : ''} awaiting review`
+                  : `${actionItems.length} graph action${actionItems.length > 1 ? 's' : ''} applied`;
+                const actionAgentName = actionItems[actionItems.length - 1]?.agent_name;
+                const matchedActionAgent = actionAgentName
+                  ? agents.find((a) => a.name === actionAgentName)
+                  : null;
+                const actionVote = ratedLogs[block.id];
+
+                return (
+                  <div
+                    key={block.id}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      alignSelf: 'stretch',
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: '14px',
+                        fontWeight: 400,
+                        lineHeight: 1.55,
+                        color: 'var(--text-ink)',
+                      }}
+                    >
+                      {naturalText}
+                    </div>
+
+                    <div className={`rg-action-summary ${hasPendingInGroup ? 'is-pending' : ''}`}>
+                      <button
+                        type="button"
+                        className="rg-action-summary-header"
+                        onClick={() =>
+                          setExpandedActionGroups((prev) => ({
+                            ...prev,
+                            [block.id]: !isExpanded,
+                          }))
+                        }
+                        aria-expanded={isExpanded}
+                      >
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+                          {hasPendingInGroup ? (
+                            <span
+                              style={{
+                                width: '7px',
+                                height: '7px',
+                                borderRadius: '999px',
+                                backgroundColor: 'var(--accent-amber)',
+                                flexShrink: 0,
+                              }}
+                            />
+                          ) : (
+                            <CheckCircle2
+                              size={14}
+                              strokeWidth={2}
+                              style={{ color: 'var(--status-idle)', flexShrink: 0 }}
+                            />
+                          )}
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {statusText}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            fontSize: '11px',
+                            fontWeight: 500,
+                            color: 'var(--text-muted)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <span>{isExpanded ? 'Hide' : 'Inspect'}</span>
+                          {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        </span>
+                      </button>
+
+                      {isExpanded && (
+                        <div>
+                          {actionItems.map((log) => {
+                            const isPending = log.approval_status === 'pending';
+                            const isDecisionBusy = pendingLogId !== null;
+                            const isThisLogPending = pendingLogId === log.id;
+                            const matchedNode = log.node_id
+                              ? nodes.find((n) => n.id === log.node_id)
+                              : null;
+
+                            return (
+                              <div key={log.id} className="rg-action-item-row" style={{ flexDirection: 'column', gap: '6px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', width: '100%' }}>
+                                  <div style={{ minWidth: 0 }}>
+                                    <div style={{ fontSize: '12.5px', fontWeight: 500, color: 'var(--text-ink)', lineHeight: 1.4 }}>
+                                      {formatFriendlyActionTitle(log)}
+                                    </div>
+                                    {log.reasoning && (
+                                      <div style={{ marginTop: '2px', fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                                        {log.reasoning}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                                    {matchedNode && (
+                                      <button
+                                        type="button"
+                                        className="rg-btn rg-btn-ghost rg-btn-xs"
+                                        onClick={() => focusNodeOnCanvas(matchedNode)}
+                                        title="Focus node on canvas"
+                                      >
+                                        <Eye size={12} />
+                                        <span>Inspect</span>
+                                      </button>
+                                    )}
+                                    {matchedNode && log.approval_status === 'approved' && (
+                                      <button
+                                        type="button"
+                                        className="rg-btn rg-btn-ghost rg-btn-xs"
+                                        style={{ color: 'var(--text-muted)' }}
+                                        onClick={async () => {
+                                          await onNodesDelete([matchedNode]);
+                                          await refreshGraph(workspaceId);
+                                        }}
+                                        title="Undo by removing this node"
+                                      >
+                                        <RotateCcw size={11} />
+                                        <span>Undo</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {isPending && (
+                                  <>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', width: '100%' }}>
+                                      <button
+                                        type="button"
+                                        className="rg-btn rg-btn-primary rg-btn-xs"
+                                        disabled={isDecisionBusy}
+                                        onClick={() => handleDecision(log.id, 'approved')}
+                                      >
+                                        <Check size={12} strokeWidth={2} />
+                                        <span>{isThisLogPending ? 'Applying...' : 'Approve'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rg-btn rg-btn-secondary rg-btn-xs"
+                                        disabled={isDecisionBusy}
+                                        onClick={() => handleDecision(log.id, 'rejected')}
+                                      >
+                                        <X size={12} strokeWidth={2} />
+                                        <span>Dismiss</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rg-btn rg-btn-ghost rg-btn-xs"
+                                        disabled={isDecisionBusy}
+                                        onClick={() =>
+                                          setRedirectLogId((prev) => (prev === log.id ? null : log.id))
+                                        }
+                                      >
+                                        Revise
+                                      </button>
+                                    </div>
+                                    {redirectLogId === log.id && (
+                                      <form
+                                        onSubmit={(e) => {
+                                          e.preventDefault();
+                                          if (!redirectFeedback.trim()) return;
+                                          handleDecision(log.id, 'redirected', redirectFeedback);
+                                        }}
+                                        style={{ display: 'flex', gap: '6px', width: '100%' }}
+                                      >
+                                        <input
+                                          type="text"
+                                          className="rg-input"
+                                          style={{ padding: '4px 8px', fontSize: '12px' }}
+                                          value={redirectFeedback}
+                                          onChange={(e) => setRedirectFeedback(e.target.value)}
+                                          placeholder="Describe how to revise..."
+                                        />
+                                        <button type="submit" className="rg-btn rg-btn-primary rg-btn-xs">
+                                          Send
+                                        </button>
+                                      </form>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {actionAgentName && (
+                      <div className="rg-chat-feedback-row">
+                        <span>{actionAgentName}</span>
+                        {matchedActionAgent && (
+                          <span className="rg-chat-feedback-actions">
+                            <button
+                              type="button"
+                              className={`rg-chat-feedback-btn ${actionVote === 'up' ? 'is-chosen' : ''}`}
+                              onClick={() => {
+                                setRatedLogs((prev) => ({ ...prev, [block.id]: 'up' }));
+                                handleRateAgent(matchedActionAgent.id, 0.2);
+                              }}
+                              title="Helpful actions"
+                              aria-label="Mark actions helpful"
+                            >
+                              <ThumbsUp size={11} strokeWidth={1.8} />
+                            </button>
+                            <button
+                              type="button"
+                              className={`rg-chat-feedback-btn ${actionVote === 'down' ? 'is-chosen' : ''}`}
+                              onClick={() => {
+                                setRatedLogs((prev) => ({ ...prev, [block.id]: 'down' }));
+                                handleRateAgent(matchedActionAgent.id, -0.2);
+                              }}
+                              title="Actions need improvement"
+                              aria-label="Mark actions need improvement"
+                            >
+                              <ThumbsDown size={11} strokeWidth={1.8} />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+            })()}
+          </div>
+
+          <form
+            onSubmit={handleSendChat}
+            style={{
+              padding: '12px 14px 14px',
+              borderTop: '1px solid var(--border-paper)',
+              background: 'var(--bg-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            {selectedNode && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '11px',
+                  fontWeight: 500,
+                  color: 'var(--text-muted)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <span className="rg-node-badge" data-node-type={selectedNode.data?.type}>
+                  {getNodeTypeStyle(selectedNode.data?.type)?.label || selectedNode.data?.type}
+                </span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {selectedNode.data?.title}
+                </span>
+              </div>
+            )}
+            <textarea
+              className="rg-textarea"
+              rows={2}
+              style={{ fontSize: '13.5px', padding: '9px 11px', resize: 'none', lineHeight: 1.45 }}
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSendChat();
+                }
+              }}
+              placeholder="Ask about a paper, find code/datasets, or modify the graph..."
+              disabled={isChatSending || !workspaceId}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={chatAutoApprove}
+                  onChange={(e) => setChatAutoApprove(e.target.checked)}
+                  disabled={isChatSending}
+                />
+                <span>Auto-apply changes</span>
+              </label>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                {supportsVoice && (
+                  <button
+                    type="button"
+                    className={`rg-btn rg-btn-ghost rg-btn-icon ${isListening ? 'is-listening' : ''}`}
+                    style={{
+                      width: '30px',
+                      height: '30px',
+                      color: isListening ? 'var(--accent-primary)' : 'var(--text-muted)',
+                    }}
+                    onClick={toggleVoiceInput}
+                    disabled={isChatSending || !workspaceId}
+                    title={isListening ? 'Stop voice dictation' : 'Voice prompt'}
+                    aria-label={isListening ? 'Stop voice dictation' : 'Voice prompt'}
+                  >
+                    {isListening ? <MicOff size={14} strokeWidth={1.8} /> : <Mic size={14} strokeWidth={1.8} />}
+                  </button>
+                )}
+                {isChatSending ? (
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-secondary rg-btn-xs"
+                    style={{ height: '30px', padding: '0 12px', fontSize: '12.5px', gap: '5px' }}
+                    onClick={handleStopChat}
+                    title="Stop assistant response"
+                  >
+                    <Square size={10} fill="currentColor" strokeWidth={1.8} />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="rg-btn rg-btn-primary rg-btn-xs"
+                    style={{ height: '30px', padding: '0 14px', fontSize: '12.5px' }}
+                    disabled={!chatInput.trim() || !workspaceId}
+                  >
+                    Send
+                  </button>
+                )}
+              </div>
+            </div>
+          </form>
         </aside>
       </div>
 
@@ -2490,13 +3326,158 @@ export default function WorkspaceCanvas() {
         />
       )}
 
+      {/* Clean Research Team Management Modal */}
+      {isTeamModalOpen && (
+        <div
+          className="rg-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Research Team"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsTeamModalOpen(false);
+          }}
+        >
+          <div className="rg-modal-card" style={{ maxWidth: '520px' }}>
+            <div className="rg-modal-header">
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <Users size={16} strokeWidth={1.7} style={{ color: 'var(--accent-primary)' }} />
+                <span style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-ink)' }}>
+                  Research Team
+                </span>
+              </div>
+              <button
+                type="button"
+                className="rg-inspector-close"
+                onClick={() => setIsTeamModalOpen(false)}
+                aria-label="Close Research Team"
+              >
+                <X size={15} strokeWidth={2} />
+              </button>
+            </div>
+
+            <p style={{ margin: '6px 0 14px', fontSize: '12.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+              The controller automatically picks the best specialist for each prompt. Quietly pause or mute any specialist below.
+            </p>
+
+            <div className="rg-team-list">
+              {agents.length === 0 ? (
+                <div style={{ padding: '16px', fontSize: '12.5px', color: 'var(--text-muted)', textAlign: 'center' }}>
+                  No specialists registered yet.
+                </div>
+              ) : (
+                agents.map((agent) => {
+                  const statusLabel = !agent.is_active
+                    ? 'Muted'
+                    : agent.status === 'paused'
+                    ? 'Paused'
+                    : agent.status === 'working'
+                    ? 'Working'
+                    : 'Active';
+                  return (
+                    <div key={agent.id} className="rg-team-row" style={{ opacity: agent.is_active ? 1 : 0.6 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-ink)' }}>
+                          {agent.name}
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {agent.role}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                        <span className="rg-team-status">{statusLabel}</span>
+                        {agent.is_active ? (
+                          <>
+                            <button
+                              type="button"
+                              className="rg-btn rg-btn-ghost rg-btn-xs"
+                              onClick={() => handlePauseResumeAgent(agent)}
+                            >
+                              {agent.status === 'paused' ? 'Resume' : 'Pause'}
+                            </button>
+                            <button
+                              type="button"
+                              className="rg-btn rg-btn-ghost rg-btn-xs"
+                              onClick={() => handleToggleAgentActive(agent)}
+                            >
+                              Mute
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rg-btn rg-btn-secondary rg-btn-xs"
+                            onClick={() => handleToggleAgentActive(agent)}
+                          >
+                            Restore
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form
+              onSubmit={handleSpawnAgent}
+              style={{
+                marginTop: '14px',
+                paddingTop: '14px',
+                borderTop: '1px solid var(--border-paper)',
+                display: 'flex',
+                gap: '8px',
+                alignItems: 'center',
+              }}
+            >
+              <input
+                type="text"
+                className="rg-input"
+                style={{ flex: 1, fontSize: '12.5px', padding: '7px 10px' }}
+                placeholder="Specialist name (e.g. Data Curator)"
+                value={newAgentName}
+                onChange={(e) => setNewAgentName(e.target.value)}
+              />
+              <input
+                type="text"
+                className="rg-input"
+                style={{ flex: 1.2, fontSize: '12.5px', padding: '7px 10px' }}
+                placeholder="Focus (e.g. Benchmark verifier)"
+                value={newAgentRole}
+                onChange={(e) => setNewAgentRole(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="rg-btn rg-btn-primary rg-btn-xs"
+                style={{ height: '32px', padding: '0 12px' }}
+                disabled={!newAgentName.trim() || !newAgentRole.trim()}
+              >
+                + Add
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Persistent Coding Sandbox IDE */}
       {isSandboxOpen && workspaceId && (
         <SandboxIDE
           workspaceId={workspaceId}
           paperNodes={paperNodes}
-          onClose={() => setIsSandboxOpen(false)}
+          initialPaperNodeId={sandboxPaperNodeId}
+          sandboxNodeId={sandboxNodeId}
+          sandboxNodeTitle={sandboxNodeTitle}
+          onClose={() => {
+            setIsSandboxOpen(false);
+            setSandboxPaperNodeId('');
+            setSandboxNodeId('');
+            setSandboxNodeTitle('');
+          }}
           onLogResult={handleLogSandboxResult}
+          onGraphChanged={async () => {
+            await refreshGraph(workspaceId);
+            await fetchAgentData();
+          }}
         />
       )}
 
