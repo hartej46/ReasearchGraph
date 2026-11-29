@@ -82,6 +82,7 @@ async def dispatch_with_controller(
     llm_config: dict | None = None,
     auto_approve: bool = False,
     verifier_config: dict | None = None,
+    selected_node_id: str | None = None,
 ) -> dict:
     """
     Dynamic Agent Controller:
@@ -172,6 +173,7 @@ Return ONLY valid JSON:
         llm_config=llm_config,
         auto_approve=auto_approve,
         verifier_config=verifier_config,
+        selected_node_id=selected_node_id,
     )
 
     return {

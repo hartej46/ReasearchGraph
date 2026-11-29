@@ -2,6 +2,11 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import PlainTextResponse
 
 from controllers.auth_controller import get_current_user, get_optional_user
+from controllers.agent_controller import (
+    auto_connect_new_node,
+    extract_llm_config,
+    review_manual_edge,
+)
 from controllers.graph_controller import (
     continue_shared_workspace,
     create_graph_edge,
@@ -24,8 +29,10 @@ from controllers.graph_controller import (
 )
 from core.db import get_db
 from models.schemas import (
+    AutoConnectRequest,
     CollaboratorInviteRequest,
     EdgeCreate,
+    EdgeReviewRequest,
     NodeCreate,
     NodePositionUpdate,
     NodeUpdate,
@@ -162,3 +169,30 @@ async def add_collaborator(
 @router.get("/workspaces/{workspace_id}/timeline")
 async def workspace_timeline(workspace_id: str, db=Depends(get_db)):
     return get_workspace_timeline(workspace_id, db)
+
+
+@router.post("/workspaces/{workspace_id}/edges/review")
+async def review_edge_endpoint(
+    workspace_id: str,
+    body: EdgeReviewRequest,
+    llm_config: dict = Depends(extract_llm_config),
+    db=Depends(get_db),
+):
+    return await review_manual_edge(workspace_id, body, llm_config, db)
+
+
+@router.post("/workspaces/{workspace_id}/nodes/{node_id}/auto-connect")
+async def auto_connect_node_endpoint(
+    workspace_id: str,
+    node_id: str,
+    body: AutoConnectRequest | None = None,
+    llm_config: dict = Depends(extract_llm_config),
+    db=Depends(get_db),
+):
+    return await auto_connect_new_node(
+        workspace_id,
+        node_id,
+        body or AutoConnectRequest(),
+        llm_config,
+        db,
+    )
