@@ -10,7 +10,7 @@ DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
 DEFAULT_MODELS = {
     "ollama": DEFAULT_OLLAMA_MODEL,
     "openai": "gpt-4o-mini",
-    "gemini": "gemini-2.0-flash",
+    "gemini": os.getenv("DEFAULT_LLM_MODEL", "gemini-2.5-flash"),
     "openrouter": "openai/gpt-4o-mini",
     "anthropic": "claude-3-5-haiku-latest",
 }
@@ -63,8 +63,11 @@ async def call_llm(
     json_mode: bool = False,
 ) -> str:
     cfg = config or {}
-    provider = (cfg.get("provider") or "ollama").strip().lower()
+    default_provider = (os.getenv("DEFAULT_LLM_PROVIDER") or "ollama").strip().lower()
+    provider = (cfg.get("provider") or default_provider).strip().lower()
     api_key = (cfg.get("api_key") or "").strip()
+    if not api_key and provider == "gemini":
+        api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     model = (cfg.get("model") or "").strip() or DEFAULT_MODELS.get(provider, "")
 
     if provider not in DEFAULT_MODELS:
@@ -113,11 +116,30 @@ async def call_llm(
                 }
                 if json_mode and provider == "openai":
                     payload["response_format"] = {"type": "json_object"}
-                res = await client.post(
-                    OPENAI_COMPAT_URLS[provider],
-                    headers=headers,
-                    json=payload,
-                )
+                try:
+                    res = await client.post(
+                        OPENAI_COMPAT_URLS[provider],
+                        headers=headers,
+                        json=payload,
+                        timeout=min(timeout, 12.0) if (provider == "gemini" and model != "gemini-2.5-flash") else timeout,
+                    )
+                except httpx.TimeoutException:
+                    if provider == "gemini" and model != "gemini-2.5-flash":
+                        payload["model"] = "gemini-2.5-flash"
+                        res = await client.post(
+                            OPENAI_COMPAT_URLS[provider],
+                            headers=headers,
+                            json=payload,
+                        )
+                    else:
+                        raise
+                if provider == "gemini" and res.status_code in (404, 429, 503) and model != "gemini-2.5-flash":
+                    payload["model"] = "gemini-2.5-flash"
+                    res = await client.post(
+                        OPENAI_COMPAT_URLS[provider],
+                        headers=headers,
+                        json=payload,
+                    )
                 _raise_for_provider_status(provider, res)
                 data = res.json()
                 return str(data["choices"][0]["message"]["content"])
