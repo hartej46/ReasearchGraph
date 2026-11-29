@@ -3516,7 +3516,20 @@ samp {
 
 .rg-engine-modal {
   max-width: 490px;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
   border-radius: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.rg-engine-modal::-webkit-scrollbar {
+  width: 5px;
+}
+
+.rg-engine-modal::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 999px;
 }
 
 .rg-engine-subtitle {
