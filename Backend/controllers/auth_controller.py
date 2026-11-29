@@ -7,7 +7,7 @@ import jwt
 from fastapi import Depends, Header, HTTPException
 import psycopg2
 
-from core.db import get_db, hash_password, verify_password
+from core.db import ensure_demo_workspace, get_db, hash_password, verify_password
 from models.schemas import LoginRequest, SignupRequest
 
 JWT_ALGORITHM = "HS256"
@@ -206,6 +206,7 @@ def demo_login_user(db) -> dict:
     if user is None:
         raise HTTPException(status_code=404, detail="Demo account not found")
 
+    demo_workspace_id = ensure_demo_workspace(db, user["id"])
     token, expires_at = _create_session(user["id"], user["name"], user["email"], db)
     db.commit()
     return {
@@ -213,6 +214,7 @@ def demo_login_user(db) -> dict:
         "token_type": "bearer",
         "expires_at": expires_at,
         "user": {"id": user["id"], "name": user["name"], "email": user["email"]},
+        "demo_workspace_id": demo_workspace_id,
     }
 
 

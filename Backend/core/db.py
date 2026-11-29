@@ -62,6 +62,63 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(dk.hex(), expected_hex)
 
 
+def ensure_demo_workspace(conn, demo_user_id: str) -> str:
+    """Return the demo user's SMOTE workspace id, re-seeding it with starter nodes if missing."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id FROM workspaces
+            WHERE user_id = %s AND name = %s
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (demo_user_id, "SMOTE Research Workspace"),
+        )
+        existing = cur.fetchone()
+        if existing is not None:
+            return existing["id"]
+
+        ws_id = uuid.uuid4().hex
+        cur.execute(
+            """
+            INSERT INTO workspaces (id, name, description, user_id)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (ws_id, "SMOTE Research Workspace", "", demo_user_id),
+        )
+        cur.execute(
+            """
+            INSERT INTO nodes (id, workspace_id, type, title, content, pos_x, pos_y)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                uuid.uuid4().hex,
+                ws_id,
+                "paper",
+                "SMOTE: Synthetic Minority Over-sampling Technique",
+                "",
+                120.0,
+                120.0,
+            ),
+        )
+        cur.execute(
+            """
+            INSERT INTO nodes (id, workspace_id, type, title, content, pos_x, pos_y)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                uuid.uuid4().hex,
+                ws_id,
+                "question",
+                "Does SMOTE beat class-weighted Decision Trees on Pima Diabetes?",
+                "",
+                460.0,
+                120.0,
+            ),
+        )
+    return ws_id
+
+
 def init_db():
     conn = get_connection()
     try:
@@ -252,50 +309,7 @@ def init_db():
             else:
                 demo_user_id = demo_user["id"]
 
-            cur.execute(
-                "SELECT COUNT(*) AS cnt FROM workspaces WHERE user_id = %s",
-                (demo_user_id,),
-            )
-            ws_count = cur.fetchone()["cnt"]
-            if ws_count == 0:
-                ws_id = uuid.uuid4().hex
-                cur.execute(
-                    """
-                    INSERT INTO workspaces (id, name, description, user_id)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (ws_id, "SMOTE Research Workspace", "", demo_user_id),
-                )
-                cur.execute(
-                    """
-                    INSERT INTO nodes (id, workspace_id, type, title, content, pos_x, pos_y)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        uuid.uuid4().hex,
-                        ws_id,
-                        "paper",
-                        "SMOTE: Synthetic Minority Over-sampling Technique",
-                        "",
-                        120.0,
-                        120.0,
-                    ),
-                )
-                cur.execute(
-                    """
-                    INSERT INTO nodes (id, workspace_id, type, title, content, pos_x, pos_y)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        uuid.uuid4().hex,
-                        ws_id,
-                        "question",
-                        "Does SMOTE beat class-weighted Decision Trees on Pima Diabetes?",
-                        "",
-                        460.0,
-                        120.0,
-                    ),
-                )
+            ensure_demo_workspace(conn, demo_user_id)
 
         conn.commit()
     except Exception:

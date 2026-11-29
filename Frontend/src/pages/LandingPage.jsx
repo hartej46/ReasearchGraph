@@ -84,6 +84,11 @@ export default function LandingPage() {
       if (data?.user) {
         localStorage.setItem('rg_user', JSON.stringify(data.user));
       }
+      if (data?.demo_workspace_id) {
+        localStorage.setItem('rg_workspace_id', data.demo_workspace_id);
+        navigate(`/workspace/${data.demo_workspace_id}`);
+        return;
+      }
 
       try {
         const wsRes = await fetch(`${API}/workspaces`, {

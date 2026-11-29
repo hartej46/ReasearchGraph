@@ -85,8 +85,13 @@ export default function LoginPage() {
 
       localStorage.setItem('rg_token', data.token);
       localStorage.setItem('rg_user', JSON.stringify(data.user));
+      if (data?.demo_workspace_id) {
+        localStorage.setItem('rg_workspace_id', data.demo_workspace_id);
+        navigate(`/workspace/${data.demo_workspace_id}`);
+        return;
+      }
       await syncUserWorkspace(data.token);
-      navigate(nextPath);
+      navigate('/dashboard');
     } catch {
       setError('Could not connect to the backend demo endpoint.');
       setMood('sad');
