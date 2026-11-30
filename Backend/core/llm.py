@@ -121,6 +121,8 @@ async def call_llm(
                     "model": model,
                     "messages": messages,
                 }
+                if json_mode:
+                    payload["max_tokens"] = 6000
                 if json_mode and provider == "openai":
                     payload["response_format"] = {"type": "json_object"}
                 res = await client.post(
@@ -140,7 +142,7 @@ async def call_llm(
             }
             payload = {
                 "model": model,
-                "max_tokens": 1024,
+                "max_tokens": 6000 if json_mode else 1024,
                 "messages": [{"role": "user", "content": prompt}],
             }
             if system_prompt:
@@ -167,7 +169,7 @@ def _parse_json_reply(raw: str) -> dict:
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
-    return json.loads(cleaned)
+    return json.loads(cleaned, strict=False)
 
 
 async def call_llm_json(

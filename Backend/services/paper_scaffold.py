@@ -24,27 +24,27 @@ def _extract_json_object(raw: str) -> dict:
     if not cleaned:
         raise ValueError("LLM returned an empty response.")
 
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
 
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, flags=re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
 
     start = cleaned.find("{")
     end = cleaned.rfind("}")
-    if start != -1 and end > start:
+    candidate = cleaned[start : end + 1] if (start != -1 and end > start) else cleaned
+
+    last_err = None
+    for attempt in (candidate, re.sub(r",(\s*[}\]])", r"\1", candidate)):
         try:
-            parsed = json.loads(cleaned[start : end + 1])
+            parsed = json.loads(attempt, strict=False)
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError as exc:
-            raise ValueError(f"Could not parse LLM scaffold JSON: {exc}") from exc
+            last_err = exc
 
+    if last_err is not None:
+        raise ValueError(f"Could not parse LLM scaffold JSON: {last_err}") from last_err
     raise ValueError("LLM did not return a valid JSON object.")
 
 
@@ -255,6 +255,131 @@ Return ONLY strict JSON:
     }
 
 
+def _build_fallback_scaffold(
+    paper_title: str,
+    paper_url: str,
+    content_excerpt: str,
+    references: list[dict],
+) -> dict:
+    """Return a clean, runnable CPU starter project when LLM JSON cannot be parsed."""
+    safe_title = paper_title.replace('"', '\\"')
+    title_literal = json.dumps(paper_title[:80])
+    excerpt_line = (content_excerpt or "Starter reproduction sandbox.").splitlines()[0][:240]
+    readme = (
+        f"# {paper_title}\n\n"
+        f"{f'Source: {paper_url}\n\n' if paper_url else ''}"
+        f"{excerpt_line}\n\n"
+        "## Quick Start\n\n"
+        "```bash\n"
+        "pip install -r requirements.txt\n"
+        "python main.py\n"
+        "```\n"
+    )
+    main_py = (
+        f'"""Starter CPU sandbox for: {safe_title}"""\n'
+        "import json\n"
+        "import numpy as np\n"
+        "from sklearn.datasets import make_classification\n"
+        "from sklearn.linear_model import LogisticRegression\n"
+        "from sklearn.metrics import accuracy_score, f1_score, roc_auc_score\n"
+        "from sklearn.model_selection import train_test_split\n\n"
+        "# HUMAN-IN-THE-LOOP: adjust dataset & model hyperparameters\n"
+        "N_SAMPLES = 500\n"
+        "N_FEATURES = 16\n"
+        "TEST_SIZE = 0.25\n"
+        "C_REG = 1.0\n"
+        "RANDOM_SEED = 42\n\n"
+        "def run_experiment():\n"
+        "    X, y = make_classification(\n"
+        "        n_samples=N_SAMPLES,\n"
+        "        n_features=N_FEATURES,\n"
+        "        n_informative=10,\n"
+        "        random_state=RANDOM_SEED,\n"
+        "    )\n"
+        "    X_train, X_test, y_train, y_test = train_test_split(\n"
+        "        X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_SEED\n"
+        "    )\n"
+        "    clf = LogisticRegression(C=C_REG, max_iter=500, random_state=RANDOM_SEED)\n"
+        "    clf.fit(X_train, y_train)\n"
+        "    preds = clf.predict(X_test)\n"
+        "    probs = clf.predict_proba(X_test)[:, 1]\n"
+        "    metrics = {\n"
+        f'        "paper": {title_literal},\n'
+        '        "accuracy": round(float(accuracy_score(y_test, preds)), 4),\n'
+        '        "f1": round(float(f1_score(y_test, preds)), 4),\n'
+        '        "roc_auc": round(float(roc_auc_score(y_test, probs)), 4),\n'
+        "    }\n"
+        "    print(json.dumps(metrics))\n\n"
+        'if __name__ == "__main__":\n'
+        "    run_experiment()\n"
+    )
+    return {
+        "summary": (
+            f"Runnable CPU starter scaffold for '{paper_title}'. "
+            "Includes a self-contained baseline pipeline ready for iterative AI tweaks."
+        ),
+        "references": references,
+        "tasks": [
+            {
+                "id": "task_1",
+                "title": "Verify starter execution",
+                "description": "Run main.py to establish baseline metrics in the sandbox.",
+                "target_file": "main.py",
+                "completed": False,
+            },
+            {
+                "id": "task_2",
+                "title": "Check dependencies",
+                "description": "Inspect requirements.txt and add paper-specific packages if needed.",
+                "target_file": "requirements.txt",
+                "completed": False,
+            },
+            {
+                "id": "task_3",
+                "title": "Implement paper-specific model components",
+                "description": "Use the AI Code Assistant to adapt main.py with the paper's architecture.",
+                "target_file": "main.py",
+                "completed": False,
+            },
+            {
+                "id": "task_4",
+                "title": "Log updated metrics to graph",
+                "description": "Re-run main.py and click Log Result to Graph to save metrics.",
+                "target_file": "main.py",
+                "completed": False,
+            },
+        ],
+        "files": [
+            {"path": "README.md", "content": readme},
+            {"path": "requirements.txt", "content": "numpy>=1.26.0\nscikit-learn>=1.5.0\n"},
+            {"path": "main.py", "content": main_py},
+        ],
+    }
+
+
+def _default_references_from_internet(internet: dict) -> list[dict]:
+    refs: list[dict] = []
+    for p in (internet.get("arxiv_papers") or [])[:2]:
+        refs.append(
+            {
+                "title": p.get("title") or "Related Paper",
+                "url": p.get("url") or "",
+                "kind": "paper",
+                "relevance": (p.get("summary") or "")[:160],
+            }
+        )
+    for g in (internet.get("github_repos") or [])[:2]:
+        refs.append(
+            {
+                "title": g.get("full_name") or g.get("name") or "Reference Repository",
+                "url": g.get("url") or "",
+                "kind": "code",
+                "relevance": g.get("description") or "Related open-source repository",
+            }
+        )
+    return refs
+
+
 async def generate_paper_sandbox(
     workspace_id: str,
     paper_title: str,
@@ -325,6 +450,8 @@ Rules:
 - Include `# HUMAN-IN-THE-LOOP:` comments in config.py, model.py, and main.py marking hyperparameters/components the researcher can tweak.
 - `main.py` MUST run end-to-end and print clear evaluation metrics including a JSON summary line on stdout."""
 
+    parsed = None
+    parse_err = None
     raw_reply = await call_llm(
         prompt,
         system_prompt=SYSTEM_PROMPT,
@@ -332,34 +459,63 @@ Rules:
         timeout=120.0,
         json_mode=True,
     )
-    parsed = _extract_json_object(raw_reply)
+    try:
+        candidate = _extract_json_object(raw_reply)
+        if _normalize_files(candidate.get("files")):
+            parsed = candidate
+        else:
+            parse_err = ValueError("LLM scaffold response contained no starter files.")
+    except ValueError as exc:
+        parse_err = exc
+
+    if parsed is None:
+        retry_prompt = f"""Your previous JSON output could not be parsed ({parse_err}).
+Regenerate a COMPACT, strictly valid JSON scaffold for "{effective_title}".
+
+Paper Notes:
+{content_excerpt[:2000] or effective_title}
+
+Strict Formatting Rules:
+- Return ONLY a single valid JSON object (no markdown fences, no commentary).
+- Keep EVERY file concise (<60 lines) and strictly escape all double quotes (\\") and newlines (\\n) inside JSON string values.
+- Provide exactly keys "summary", "references", "tasks", and "files" containing README.md, requirements.txt, and main.py (CPU-only numpy/sklearn/stdlib printing a JSON metrics line)."""
+        try:
+            retry_reply = await call_llm(
+                retry_prompt,
+                system_prompt=SYSTEM_PROMPT,
+                config=llm_config,
+                timeout=90.0,
+                json_mode=True,
+            )
+            candidate = _extract_json_object(retry_reply)
+            if _normalize_files(candidate.get("files")):
+                parsed = candidate
+        except Exception:
+            parsed = None
+
+    fallback_refs = _default_references_from_internet(internet)
+    if parsed is None:
+        parsed = _build_fallback_scaffold(
+            paper_title=effective_title,
+            paper_url=internet["url"] or "",
+            content_excerpt=content_excerpt,
+            references=fallback_refs,
+        )
 
     summary = str(parsed.get("summary") or "").strip()
-    references = _normalize_references(parsed.get("references"))
-    if not references:
-        for p in internet["arxiv_papers"][:2]:
-            references.append(
-                {
-                    "title": p.get("title") or "Related Paper",
-                    "url": p.get("url") or "",
-                    "kind": "paper",
-                    "relevance": (p.get("summary") or "")[:160],
-                }
-            )
-        for g in internet["github_repos"][:2]:
-            references.append(
-                {
-                    "title": g.get("full_name") or "Reference Repository",
-                    "url": g.get("url") or "",
-                    "kind": "code",
-                    "relevance": g.get("description") or "Related open-source repository",
-                }
-            )
-
+    references = _normalize_references(parsed.get("references")) or fallback_refs
     tasks = _normalize_tasks(parsed.get("tasks"))
     files = _normalize_files(parsed.get("files"))
     if not files:
-        raise ValueError("LLM scaffold response contained no starter files.")
+        fallback = _build_fallback_scaffold(
+            paper_title=effective_title,
+            paper_url=internet["url"] or "",
+            content_excerpt=content_excerpt,
+            references=fallback_refs,
+        )
+        files = fallback["files"]
+        tasks = tasks or fallback["tasks"]
+        summary = summary or fallback["summary"]
 
     written_files: list[str] = []
     for item in files:
