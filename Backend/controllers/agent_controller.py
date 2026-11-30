@@ -39,13 +39,18 @@ from services.tools import extract_pdf_upload, fetch_url
 
 
 def extract_llm_config(request: Request) -> dict:
-    default_provider = (os.getenv("DEFAULT_LLM_PROVIDER") or "ollama").strip().lower()
+    has_groq_key = bool((os.getenv("GROQ_API_KEY") or "").strip())
+    default_provider = (
+        os.getenv("DEFAULT_LLM_PROVIDER") or ("groq" if has_groq_key else "ollama")
+    ).strip().lower()
     default_model = (os.getenv("DEFAULT_LLM_MODEL") or "").strip()
     provider = (request.headers.get("X-LLM-Provider") or default_provider).strip().lower()
     model = (request.headers.get("X-LLM-Model") or (default_model if provider == default_provider else "")).strip()
     api_key = (request.headers.get("X-LLM-API-Key") or "").strip()
     if not api_key and provider == "gemini":
         api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    elif not api_key and provider == "groq":
+        api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     return {
         "provider": provider,
         "model": model,
@@ -124,10 +129,18 @@ def list_workspace_logs(workspace_id: str, db) -> list[dict]:
 
 
 async def test_llm(body: LLMTestRequest) -> dict:
+    has_groq_key = bool((os.getenv("GROQ_API_KEY") or "").strip())
+    fallback_provider = "groq" if has_groq_key else "ollama"
+    provider = (body.provider or fallback_provider).strip().lower()
+    api_key = (body.api_key or "").strip()
+    if not api_key and provider == "groq":
+        api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    elif not api_key and provider == "gemini":
+        api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     config = {
-        "provider": (body.provider or "ollama").strip().lower(),
+        "provider": provider,
         "model": (body.model or "").strip(),
-        "api_key": (body.api_key or "").strip(),
+        "api_key": api_key,
         "base_url": (body.base_url or "").strip().rstrip("/"),
     }
     try:

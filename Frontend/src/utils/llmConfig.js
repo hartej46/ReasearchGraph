@@ -2,6 +2,15 @@ export const LLM_STORAGE_KEY = 'rg_llm_config';
 export const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434';
 
 export const PROVIDERS = {
+  groq: {
+    id: 'groq',
+    label: 'Groq (Free Demo)',
+    shortLabel: 'Groq',
+    defaultModel: 'llama-3.3-70b-versatile',
+    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen/qwen3-32b'],
+    requiresKey: true,
+    optionalKey: true,
+  },
   ollama: {
     id: 'ollama',
     label: 'Local Llama',
@@ -62,14 +71,14 @@ export function getLLMConfig() {
     const raw = localStorage.getItem(LLM_STORAGE_KEY);
     if (!raw) {
       return {
-        provider: 'gemini',
-        model: PROVIDERS.gemini.defaultModel,
+        provider: 'groq',
+        model: PROVIDERS.groq.defaultModel,
         apiKey: '',
-        baseUrl: DEFAULT_OLLAMA_BASE_URL,
+        baseUrl: '',
       };
     }
     const parsed = JSON.parse(raw);
-    const provider = parsed?.provider && PROVIDERS[parsed.provider] ? parsed.provider : 'ollama';
+    const provider = parsed?.provider && PROVIDERS[parsed.provider] ? parsed.provider : 'groq';
     const fallbackModel = PROVIDERS[provider].defaultModel;
     const rawModel =
       typeof parsed?.model === 'string' && parsed.model.trim()
@@ -85,20 +94,26 @@ export function getLLMConfig() {
         : typeof parsed?.api_key === 'string'
           ? parsed.api_key
           : '';
-    const baseUrl = normalizeBaseUrl(parsed?.baseUrl ?? parsed?.base_url);
+    const rawBase = parsed?.baseUrl ?? parsed?.base_url;
+    const baseUrl =
+      provider === 'ollama'
+        ? normalizeBaseUrl(rawBase)
+        : typeof rawBase === 'string'
+          ? rawBase.trim().replace(/\/+$/, '')
+          : '';
     return { provider, model, apiKey, baseUrl };
   } catch {
     return {
-      provider: 'gemini',
-      model: PROVIDERS.gemini.defaultModel,
+      provider: 'groq',
+      model: PROVIDERS.groq.defaultModel,
       apiKey: '',
-      baseUrl: DEFAULT_OLLAMA_BASE_URL,
+      baseUrl: '',
     };
   }
 }
 
 export function saveLLMConfig(config) {
-  const provider = config?.provider && PROVIDERS[config.provider] ? config.provider : 'ollama';
+  const provider = config?.provider && PROVIDERS[config.provider] ? config.provider : 'groq';
   const fallbackModel = PROVIDERS[provider].defaultModel;
   const model =
     typeof config?.model === 'string' && config.model.trim()
@@ -107,7 +122,13 @@ export function saveLLMConfig(config) {
   const apiKey = PROVIDERS[provider].requiresKey && typeof config?.apiKey === 'string'
     ? config.apiKey.trim()
     : '';
-  const baseUrl = normalizeBaseUrl(config?.baseUrl ?? config?.base_url);
+  const rawBase = config?.baseUrl ?? config?.base_url;
+  const baseUrl =
+    provider === 'ollama'
+      ? normalizeBaseUrl(rawBase)
+      : typeof rawBase === 'string'
+        ? rawBase.trim().replace(/\/+$/, '')
+        : '';
 
   const normalized = { provider, model, apiKey, baseUrl };
   try {

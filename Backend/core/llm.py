@@ -8,6 +8,7 @@ OLLAMA_CHAT_URL = os.getenv("OLLAMA_CHAT_URL", "http://localhost:11434/api/chat"
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
 
 DEFAULT_MODELS = {
+    "groq": "llama-3.3-70b-versatile",
     "ollama": DEFAULT_OLLAMA_MODEL,
     "openai": "gpt-4o-mini",
     "gemini": os.getenv("DEFAULT_LLM_MODEL", "gemini-3.8-flash"),
@@ -16,6 +17,7 @@ DEFAULT_MODELS = {
 }
 
 OPENAI_COMPAT_URLS = {
+    "groq": "https://api.groq.com/openai/v1/chat/completions",
     "openai": "https://api.openai.com/v1/chat/completions",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     "openrouter": "https://openrouter.ai/api/v1/chat/completions",
@@ -63,11 +65,16 @@ async def call_llm(
     json_mode: bool = False,
 ) -> str:
     cfg = config or {}
-    default_provider = (os.getenv("DEFAULT_LLM_PROVIDER") or "ollama").strip().lower()
+    has_groq_key = bool((os.getenv("GROQ_API_KEY") or "").strip())
+    default_provider = (
+        os.getenv("DEFAULT_LLM_PROVIDER") or ("groq" if has_groq_key else "ollama")
+    ).strip().lower()
     provider = (cfg.get("provider") or default_provider).strip().lower()
     api_key = (cfg.get("api_key") or "").strip()
     if not api_key and provider == "gemini":
         api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    elif not api_key and provider == "groq":
+        api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     model = (cfg.get("model") or "").strip() or DEFAULT_MODELS.get(provider, "")
 
     if provider not in DEFAULT_MODELS:

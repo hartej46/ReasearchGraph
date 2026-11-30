@@ -95,7 +95,7 @@ export default function EngineModal({ onClose, onSaved }) {
       });
       return;
     }
-    if (activeProvider.requiresKey && !apiKey.trim()) {
+    if (activeProvider.requiresKey && !activeProvider.optionalKey && !apiKey.trim()) {
       setTestResult({
         ok: false,
         message: `Enter an API key for ${activeProvider.label} first.`,
@@ -148,7 +148,7 @@ export default function EngineModal({ onClose, onSaved }) {
       });
       return;
     }
-    if (activeProvider.requiresKey && !apiKey.trim()) {
+    if (activeProvider.requiresKey && !activeProvider.optionalKey && !apiKey.trim()) {
       setTestResult({
         ok: false,
         message: `Please enter an API key for ${activeProvider.label}.`,
@@ -323,7 +323,11 @@ export default function EngineModal({ onClose, onSaved }) {
                   className="rg-input rg-input-mono rg-password-input"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={`Paste your ${activeProvider.label} API key`}
+                  placeholder={
+                    activeProvider.id === 'groq'
+                      ? 'Optional — leave blank to use the built-in demo key, or paste your own Groq key.'
+                      : `Paste your ${activeProvider.label} API key`
+                  }
                   autoComplete="off"
                   disabled={isTesting}
                 />
@@ -345,7 +349,11 @@ export default function EngineModal({ onClose, onSaved }) {
               </div>
               <p className="rg-engine-note">
                 <Lock size={12} strokeWidth={1.85} aria-hidden="true" />
-                <span>Stored locally in your browser. Never saved to our database.</span>
+                <span>
+                  {activeProvider.id === 'groq'
+                    ? 'Optional — leave blank to use the built-in demo key, or paste your own Groq key.'
+                    : 'Stored locally in your browser. Never saved to our database.'}
+                </span>
               </p>
             </div>
           )}
