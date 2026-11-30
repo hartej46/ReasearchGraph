@@ -1,11 +1,10 @@
-import sqlite3
+import pathlib
+import sys
 
-with open("schema.sql", "r", encoding="utf-8") as f:
-    schema = f.read()
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-conn = sqlite3.connect("researchgraph.db")
-conn.executescript(schema)
-conn.commit()
-conn.close()
+from core.db import init_db
 
-print("Database initialized successfully.")
+if __name__ == "__main__":
+    init_db()
+    print("Database initialized successfully.")
