@@ -250,6 +250,7 @@ export default function WorkspaceCanvas() {
   const [viewMode, setViewMode] = useState('graph');
   const [topicFilter, setTopicFilter] = useState('');
   const [canvasTool, setCanvasTool] = useState('select');
+  const [isRightPanning, setIsRightPanning] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(100);
   const [newTagInput, setNewTagInput] = useState('');
   const [newCommentInput, setNewCommentInput] = useState('');
@@ -343,6 +344,17 @@ export default function WorkspaceCanvas() {
     const timer = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (!isRightPanning) return undefined;
+    const stopRightPan = () => setIsRightPanning(false);
+    window.addEventListener('mouseup', stopRightPan);
+    window.addEventListener('blur', stopRightPan);
+    return () => {
+      window.removeEventListener('mouseup', stopRightPan);
+      window.removeEventListener('blur', stopRightPan);
+    };
+  }, [isRightPanning]);
 
   const queueOfflineMutation = useCallback((wsId, mutation) => {
     if (!wsId) return;
@@ -2104,7 +2116,24 @@ export default function WorkspaceCanvas() {
       {/* Main Content: Canvas + Agent Control Sidebar */}
       <div className="rg-main" data-mobile-pane={mobilePane}>
         {/* Interactive Canvas / Topic / Grid Views */}
-        <div className="rg-canvas-wrap">
+        <div
+          className={`rg-canvas-wrap ${isRightPanning ? 'is-right-panning' : ''}`}
+          style={isRightPanning ? { cursor: 'grabbing' } : undefined}
+          onMouseDownCapture={(e) => {
+            if (
+              viewMode !== 'grid' &&
+              e.button === 2 &&
+              !e.target.closest('.rg-floating-toolbar, .rg-inspector-card')
+            ) {
+              setIsRightPanning(true);
+            }
+          }}
+          onContextMenu={(e) => {
+            if (viewMode !== 'grid') {
+              e.preventDefault();
+            }
+          }}
+        >
           {viewMode === 'topic' && (
             <div
               style={{
@@ -2229,7 +2258,7 @@ export default function WorkspaceCanvas() {
                   setZoomPercent(Math.round(viewport.zoom * 100));
                 }
               }}
-              panOnDrag={canvasTool === 'pan'}
+              panOnDrag={canvasTool === 'pan' ? [0, 1, 2] : [1, 2]}
               selectionOnDrag={canvasTool === 'select'}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
@@ -2268,7 +2297,7 @@ export default function WorkspaceCanvas() {
               <div className="rg-floating-pill" role="group" aria-label="Canvas tool mode">
                 <button
                   type="button"
-                  className={`rg-tool-btn ${canvasTool === 'select' ? 'is-active' : ''}`}
+                  className={`rg-tool-btn ${(isRightPanning ? 'pan' : canvasTool) === 'select' ? 'is-active' : ''}`}
                   onClick={() => setCanvasTool('select')}
                   title="Select / Box select"
                   aria-label="Pointer select tool"
@@ -2277,7 +2306,7 @@ export default function WorkspaceCanvas() {
                 </button>
                 <button
                   type="button"
-                  className={`rg-tool-btn ${canvasTool === 'pan' ? 'is-active' : ''}`}
+                  className={`rg-tool-btn ${(isRightPanning ? 'pan' : canvasTool) === 'pan' ? 'is-active' : ''}`}
                   onClick={() => setCanvasTool('pan')}
                   title="Hand / Pan canvas"
                   aria-label="Hand pan tool"

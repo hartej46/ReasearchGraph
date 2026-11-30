@@ -528,6 +528,11 @@ samp {
   font-family: var(--font-sans);
 }
 
+.rg-canvas-wrap.is-right-panning,
+.rg-canvas-wrap.is-right-panning .react-flow__pane {
+  cursor: grabbing;
+}
+
 /* Right-Hand Resizable Assistant Sidebar */
 .rg-sidebar {
   position: relative;
