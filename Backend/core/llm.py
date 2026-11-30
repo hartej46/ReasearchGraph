@@ -8,7 +8,7 @@ OLLAMA_CHAT_URL = os.getenv("OLLAMA_CHAT_URL", "http://localhost:11434/api/chat"
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
 
 DEFAULT_MODELS = {
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
     "ollama": DEFAULT_OLLAMA_MODEL,
     "openai": "gpt-4o-mini",
     "gemini": os.getenv("DEFAULT_LLM_MODEL", "gemini-3.8-flash"),

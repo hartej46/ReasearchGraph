@@ -6,8 +6,8 @@ export const PROVIDERS = {
     id: 'groq',
     label: 'Groq (Free Demo)',
     shortLabel: 'Groq',
-    defaultModel: 'llama-3.3-70b-versatile',
-    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen/qwen3-32b'],
+    defaultModel: 'openai/gpt-oss-120b',
+    models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
     requiresKey: true,
     optionalKey: true,
   },
@@ -66,6 +66,12 @@ function normalizeBaseUrl(raw) {
   return trimmed || DEFAULT_OLLAMA_BASE_URL;
 }
 
+const STALE_GROQ_MODELS = new Set([
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'qwen/qwen3-32b',
+]);
+
 export function getLLMConfig() {
   try {
     const raw = localStorage.getItem(LLM_STORAGE_KEY);
@@ -85,7 +91,8 @@ export function getLLMConfig() {
         ? parsed.model.trim()
         : fallbackModel;
     const model =
-      provider === 'gemini' && rawModel === 'gemini-2.5-flash'
+      (provider === 'gemini' && rawModel === 'gemini-2.5-flash') ||
+      (provider === 'groq' && STALE_GROQ_MODELS.has(rawModel))
         ? fallbackModel
         : rawModel;
     const apiKey =
