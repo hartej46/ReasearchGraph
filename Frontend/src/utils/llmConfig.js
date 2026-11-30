@@ -7,13 +7,15 @@ export const PROVIDERS = {
     label: 'Local Llama',
     shortLabel: 'Local Llama',
     defaultModel: 'llama3.2',
+    models: ['llama3.2', 'qwen2.5-coder:7b', 'deepseek-r1:8b', 'mistral'],
     requiresKey: false,
   },
   gemini: {
     id: 'gemini',
     label: 'Google Gemini',
     shortLabel: 'Gemini',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.8-flash',
+    models: ['gemini-3.8-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
     requiresKey: true,
   },
   openai: {
@@ -21,6 +23,7 @@ export const PROVIDERS = {
     label: 'OpenAI',
     shortLabel: 'OpenAI',
     defaultModel: 'gpt-4o-mini',
+    models: ['gpt-4o-mini', 'gpt-4o', 'o3-mini'],
     requiresKey: true,
   },
   anthropic: {
@@ -28,6 +31,7 @@ export const PROVIDERS = {
     label: 'Anthropic',
     shortLabel: 'Anthropic',
     defaultModel: 'claude-3-5-sonnet-latest',
+    models: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
     requiresKey: true,
   },
   openrouter: {
@@ -35,6 +39,12 @@ export const PROVIDERS = {
     label: 'OpenRouter',
     shortLabel: 'OpenRouter',
     defaultModel: 'meta-llama/llama-3.3-70b-instruct',
+    models: [
+      'meta-llama/llama-3.3-70b-instruct',
+      'deepseek/deepseek-chat',
+      'anthropic/claude-3.5-sonnet',
+      'google/gemini-2.5-pro',
+    ],
     requiresKey: true,
   },
 };
@@ -66,7 +76,7 @@ export function getLLMConfig() {
         ? parsed.model.trim()
         : fallbackModel;
     const model =
-      provider === 'gemini' && (rawModel === 'gemini-3.8-flash' || rawModel === 'gemini-2.0-flash')
+      provider === 'gemini' && rawModel === 'gemini-2.5-flash'
         ? fallbackModel
         : rawModel;
     const apiKey =

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -21,19 +21,28 @@ import {
 const API = import.meta.env.VITE_API_URL || '/api';
 const CLOUDFLARED_CMD =
   'cloudflared tunnel --url http://localhost:11434 --http-host-header="localhost:11434"';
+const CUSTOM_MODEL_OPTION = '__custom__';
 
 export default function EngineModal({ onClose, onSaved }) {
   const initial = getLLMConfig();
+  const initialProviderMeta = PROVIDERS[initial.provider] || PROVIDERS.ollama;
+  const initialPresets = initialProviderMeta.models || [initialProviderMeta.defaultModel];
+  const initialModel = initial.model || initialPresets[0] || initialProviderMeta.defaultModel;
+
   const [provider, setProvider] = useState(initial.provider);
-  const [model, setModel] = useState(initial.model);
+  const [model, setModel] = useState(initialModel);
+  const [isCustomModel, setIsCustomModel] = useState(!initialPresets.includes(initialModel));
   const [apiKey, setApiKey] = useState(initial.apiKey);
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl || DEFAULT_OLLAMA_BASE_URL);
   const [showKey, setShowKey] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
+  const customModelInputRef = useRef(null);
 
   const activeProvider = PROVIDERS[provider] || PROVIDERS.ollama;
+  const presetModels = activeProvider.models || [activeProvider.defaultModel];
+  const showCustomInput = isCustomModel || !presetModels.includes(model);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -47,13 +56,45 @@ export default function EngineModal({ onClose, onSaved }) {
 
   const handleSelectProvider = (nextId) => {
     const nextMeta = PROVIDERS[nextId] || PROVIDERS.ollama;
+    const nextPresets = nextMeta.models || [nextMeta.defaultModel];
     setProvider(nextMeta.id);
-    setModel(nextMeta.defaultModel);
+    if (
+      initial.provider === nextMeta.id &&
+      initial.model &&
+      !nextPresets.includes(initial.model)
+    ) {
+      setModel(initial.model);
+      setIsCustomModel(true);
+    } else {
+      setModel(nextPresets[0] || nextMeta.defaultModel);
+      setIsCustomModel(false);
+    }
     setTestResult(null);
+  };
+
+  const handleSelectModelOption = (nextVal) => {
+    setTestResult(null);
+    if (nextVal === CUSTOM_MODEL_OPTION) {
+      setIsCustomModel(true);
+      if (presetModels.includes(model)) {
+        setModel('');
+      }
+      requestAnimationFrame(() => customModelInputRef.current?.focus());
+    } else {
+      setIsCustomModel(false);
+      setModel(nextVal);
+    }
   };
 
   const handleTestConnection = async () => {
     if (isTesting) return;
+    if (showCustomInput && !model.trim()) {
+      setTestResult({
+        ok: false,
+        message: 'Enter a custom model ID or select a preset model.',
+      });
+      return;
+    }
     if (activeProvider.requiresKey && !apiKey.trim()) {
       setTestResult({
         ok: false,
@@ -100,6 +141,13 @@ export default function EngineModal({ onClose, onSaved }) {
 
   const handleSave = (e) => {
     e.preventDefault();
+    if (showCustomInput && !model.trim()) {
+      setTestResult({
+        ok: false,
+        message: 'Enter a custom model ID or select a preset model.',
+      });
+      return;
+    }
     if (activeProvider.requiresKey && !apiKey.trim()) {
       setTestResult({
         ok: false,
@@ -193,18 +241,36 @@ export default function EngineModal({ onClose, onSaved }) {
           </div>
 
           <div className="rg-field">
-            <label htmlFor="rg-engine-model" className="rg-field-label">
+            <label htmlFor="rg-engine-model-select" className="rg-field-label">
               Model Name
             </label>
-            <input
-              id="rg-engine-model"
-              type="text"
+            <select
+              id="rg-engine-model-select"
               className="rg-input rg-input-mono"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder={activeProvider.defaultModel}
+              value={showCustomInput ? CUSTOM_MODEL_OPTION : model}
+              onChange={(e) => handleSelectModelOption(e.target.value)}
               disabled={isTesting}
-            />
+            >
+              {presetModels.map((preset) => (
+                <option key={preset} value={preset}>
+                  {preset}
+                </option>
+              ))}
+              <option value={CUSTOM_MODEL_OPTION}>Custom model...</option>
+            </select>
+            {showCustomInput && (
+              <input
+                ref={customModelInputRef}
+                id="rg-engine-model"
+                type="text"
+                className="rg-input rg-input-mono"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder={`Enter custom model ID (e.g., ${activeProvider.defaultModel})`}
+                aria-label="Custom model ID"
+                disabled={isTesting}
+              />
+            )}
           </div>
 
           {activeProvider.id === 'ollama' && (
