@@ -197,6 +197,10 @@ export default function DashboardPage() {
       ]);
       setNewWorkspaceName('');
       setIsCreateOpen(false);
+      if (created?.id) {
+        localStorage.setItem('rg_workspace_id', created.id);
+        navigate(`/workspace/${created.id}`);
+      }
     } catch {
       setError('Failed to create workspace. Please try again.');
     } finally {
