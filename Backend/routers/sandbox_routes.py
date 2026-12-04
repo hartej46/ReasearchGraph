@@ -148,6 +148,13 @@ def _sse_line(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
+SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+    "Connection": "keep-alive",
+}
+
+
 @router.post("/scaffold")
 async def scaffold_sandbox(
     workspace_id: str,
@@ -311,7 +318,7 @@ async def verify_sandbox_loop_stream_endpoint(
             if not task.done():
                 task.cancel()
 
-    return StreamingResponse(_gen(), media_type="text/event-stream")
+    return StreamingResponse(_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.post("/install")
@@ -642,40 +649,43 @@ async def run_sandbox_stream_endpoint(
         raise HTTPException(status_code=404, detail=f"Entry file not found: {body.entry_file}")
 
     async def _gen():
-        async for ev in project_sandbox.run_script_stream(
-            scope,
-            entry_file=body.entry_file,
-            timeout=body.timeout,
-            run_id=run_id,
-        ):
-            if ev.get("event") == "done":
-                status = (
-                    "cancelled"
-                    if ev.get("cancelled")
-                    else "timeout"
-                    if ev.get("timed_out")
-                    else "completed"
-                    if ev.get("exit_code") == 0
-                    else "failed"
-                )
-                rec = record_sandbox_run(
-                    db,
-                    run_id=run_id,
-                    workspace_id=workspace_id,
-                    sandbox_node_id=body.sandbox_node_id,
-                    user_id=current_user.get("id") if current_user else None,
-                    entry_file=body.entry_file,
-                    status=status,
-                    exit_code=ev.get("exit_code"),
-                    duration_ms=ev.get("duration_ms") or 0,
-                    stdout=ev.get("stdout") or "",
-                    stderr=ev.get("stderr") or "",
-                    artifacts=ev.get("artifacts") or [],
-                )
-                ev["metrics"] = rec["metrics"]
-            yield _sse_line(ev)
+        try:
+            async for ev in project_sandbox.run_script_stream(
+                scope,
+                entry_file=body.entry_file,
+                timeout=body.timeout,
+                run_id=run_id,
+            ):
+                if ev.get("event") == "done":
+                    status = (
+                        "cancelled"
+                        if ev.get("cancelled")
+                        else "timeout"
+                        if ev.get("timed_out")
+                        else "completed"
+                        if ev.get("exit_code") == 0
+                        else "failed"
+                    )
+                    rec = record_sandbox_run(
+                        db,
+                        run_id=run_id,
+                        workspace_id=workspace_id,
+                        sandbox_node_id=body.sandbox_node_id,
+                        user_id=current_user.get("id") if current_user else None,
+                        entry_file=body.entry_file,
+                        status=status,
+                        exit_code=ev.get("exit_code"),
+                        duration_ms=ev.get("duration_ms") or 0,
+                        stdout=ev.get("stdout") or "",
+                        stderr=ev.get("stderr") or "",
+                        artifacts=ev.get("artifacts") or [],
+                    )
+                    ev["metrics"] = rec["metrics"]
+                yield _sse_line(ev)
+        except Exception as exc:
+            yield _sse_line({"event": "error", "detail": str(exc)})
 
-    return StreamingResponse(_gen(), media_type="text/event-stream")
+    return StreamingResponse(_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.post("/run/{run_id}/stop")

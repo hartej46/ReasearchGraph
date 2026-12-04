@@ -3947,6 +3947,8 @@ samp {
   font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   border: 1px solid transparent;
   transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
@@ -4657,7 +4659,8 @@ samp {
 /* Terminal (35%) */
 .rg-sandbox-terminal-pane {
   flex: 35 1 0%;
-  min-height: 0;
+  min-height: 140px;
+  max-height: 50%;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -4672,9 +4675,17 @@ samp {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 10px;
+  gap: 6px 10px;
   border-bottom: 1px solid var(--border-paper);
   background-color: var(--bg-subtle);
+}
+
+.rg-sandbox-terminal-head-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .rg-sandbox-terminal-meta {
@@ -4721,7 +4732,8 @@ samp {
 .rg-sandbox-terminal-body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 12px 14px;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -4742,6 +4754,7 @@ samp {
   color: var(--text-ink);
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .rg-sandbox-stderr {
@@ -4749,6 +4762,7 @@ samp {
   color: var(--status-danger);
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* Right AI Tweak Panel */

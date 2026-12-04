@@ -49,36 +49,64 @@ function formatBytes(bytes = 0) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const ANSI_ESCAPE_RE = new RegExp(
+  `${String.fromCharCode(27)}(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^${String.fromCharCode(7)}${String.fromCharCode(27)}]*(?:${String.fromCharCode(7)}|${String.fromCharCode(27)}\\\\)|[@-Z\\\\-_])`,
+  'g'
+);
+
+function stripAnsi(text = '') {
+  return String(text || '').replace(ANSI_ESCAPE_RE, '');
+}
+
 async function readSseStream(response, onEvent) {
   const reader = response.body?.getReader();
   if (!reader) throw new Error('Streaming not supported by browser');
   const decoder = new TextDecoder();
   let buffer = '';
   const flushFrames = (chunk, isFinal = false) => {
-    const parts = chunk.split('\n\n');
+    const parts = chunk.split(/\r?\n\r?\n/);
     const remainder = isFinal ? '' : parts.pop() || '';
     for (const part of parts) {
-      for (const rawLine of part.split('\n')) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr) continue;
-        onEvent(JSON.parse(jsonStr));
+      const dataLines = [];
+      for (const rawLine of part.split(/\r?\n/)) {
+        const line = rawLine.trimEnd();
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
       }
+      if (dataLines.length === 0) continue;
+      const jsonStr = dataLines.join('\n').trim();
+      if (!jsonStr) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(jsonStr);
+      } catch {
+        continue;
+      }
+      onEvent(parsed);
     }
     return remainder;
   };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) {
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        flushFrames(buffer, true);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          flushFrames(buffer, true);
+        }
+        break;
       }
-      break;
+      buffer += decoder.decode(value, { stream: true });
+      buffer = flushFrames(buffer, false);
     }
-    buffer += decoder.decode(value, { stream: true });
-    buffer = flushFrames(buffer, false);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore reader cleanup error
+    }
   }
 }
 
@@ -222,12 +250,15 @@ export default function SandboxIDE({
 
   const scopeQuery = buildScopeQuery();
 
-  // Scroll terminal to bottom during streaming
+  // Scroll terminal to bottom whenever output or errors update
   useEffect(() => {
-    if (running && terminalBodyRef.current) {
-      terminalBodyRef.current.scrollTop = terminalBodyRef.current.scrollHeight;
-    }
-  }, [running, runResult?.stdout, runResult?.stderr]);
+    const el = terminalBodyRef.current;
+    if (!el) return undefined;
+    const raf = requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [running, runResult?.stdout, runResult?.stderr, runError]);
 
   // Fetch authenticated Blob URLs for plot artifacts
   useEffect(() => {
@@ -832,12 +863,21 @@ export default function SandboxIDE({
     return files.find((f) => f.endsWith('.py')) || activeFile || '';
   };
 
+  const handleClearTerminal = () => {
+    setRunResult(null);
+    setRunError('');
+    setLastRunFile('');
+    setLoggedSuccess(false);
+    setLogResultError('');
+  };
+
   const handleRunFile = async () => {
     const entry = resolveRunEntryFile();
     if (!entry) {
       setRunError('No Python entry file (.py) found to execute.');
       return;
     }
+    if (running) return;
     if (isDirty) {
       const saved = await handleSave();
       if (!saved) return;
@@ -849,55 +889,82 @@ export default function SandboxIDE({
     setLastRunFile(entry);
     setRunResult({ stdout: '', stderr: '', exit_code: null, duration_ms: 0, artifacts: [] });
 
+    const payload = {
+      entry_file: entry,
+      timeout: 30,
+      ...(activeSandboxNodeId ? { sandbox_node_id: activeSandboxNodeId } : {}),
+    };
+    const streamController = new AbortController();
+    const streamTimer = setTimeout(() => streamController.abort(), 45000);
+
     try {
-      const payload = {
-        entry_file: entry,
-        timeout: 30,
-        ...(activeSandboxNodeId ? { sandbox_node_id: activeSandboxNodeId } : {}),
-      };
       let gotDoneEvent = false;
-      const streamRes = await fetch(
-        `${API_BASE}/workspaces/${workspaceId}/sandbox/run/stream`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...getAuthHeaders(),
-          },
-          body: JSON.stringify(payload),
-        }
-      );
-      if (!streamRes.ok) {
-        const errData = await streamRes.json().catch(() => ({}));
-        throw new Error(errData.detail || 'Execution request failed');
-      }
+      let shouldFallbackToSync = false;
 
-      if (streamRes.body) {
-        await readSseStream(streamRes, (ev) => {
-          if (ev.event === 'start') {
-            setActiveRunId(ev.run_id || null);
-          } else if (ev.event === 'chunk') {
-            setRunResult((prev) => ({
-              ...(prev || { exit_code: null, duration_ms: 0, artifacts: [] }),
-              stdout: ev.stream === 'stdout' ? `${prev?.stdout || ''}${ev.text || ''}` : prev?.stdout || '',
-              stderr: ev.stream === 'stderr' ? `${prev?.stderr || ''}${ev.text || ''}` : prev?.stderr || '',
-            }));
-          } else if (ev.event === 'done') {
-            gotDoneEvent = true;
-            setActiveRunId(null);
-            setRunResult({
-              stdout: ev.stdout || '',
-              stderr: ev.stderr || '',
-              exit_code: ev.exit_code,
-              duration_ms: ev.duration_ms || 0,
-              artifacts: Array.isArray(ev.artifacts) ? ev.artifacts : [],
-            });
-            if (Array.isArray(ev.artifacts)) setArtifacts(ev.artifacts);
+      try {
+        const streamRes = await fetch(
+          `${API_BASE}/workspaces/${workspaceId}/sandbox/run/stream`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...getAuthHeaders(),
+            },
+            body: JSON.stringify(payload),
+            signal: streamController.signal,
           }
-        });
+        );
+
+        if (!streamRes.ok) {
+          const errData = await streamRes.json().catch(() => ({}));
+          if ([400, 401, 403, 404, 429].includes(streamRes.status)) {
+            throw new Error(errData.detail || `Execution request failed (${streamRes.status})`);
+          }
+          shouldFallbackToSync = true;
+        } else if (streamRes.body) {
+          await readSseStream(streamRes, (ev) => {
+            if (ev.event === 'error') {
+              throw new Error(ev.detail || 'Execution stream error');
+            }
+            if (ev.event === 'start') {
+              setActiveRunId(ev.run_id || null);
+            } else if (ev.event === 'chunk') {
+              const cleanChunk = stripAnsi(ev.text || '');
+              setRunResult((prev) => ({
+                ...(prev || { exit_code: null, duration_ms: 0, artifacts: [] }),
+                stdout: ev.stream === 'stdout' ? `${prev?.stdout || ''}${cleanChunk}` : prev?.stdout || '',
+                stderr: ev.stream === 'stderr' ? `${prev?.stderr || ''}${cleanChunk}` : prev?.stderr || '',
+              }));
+            } else if (ev.event === 'done') {
+              gotDoneEvent = true;
+              setActiveRunId(null);
+              setRunResult({
+                stdout: stripAnsi(ev.stdout || ''),
+                stderr: stripAnsi(ev.stderr || ''),
+                exit_code: ev.exit_code,
+                duration_ms: ev.duration_ms || 0,
+                artifacts: Array.isArray(ev.artifacts) ? ev.artifacts : [],
+              });
+              if (Array.isArray(ev.artifacts)) setArtifacts(ev.artifacts);
+            }
+          });
+          if (!gotDoneEvent) shouldFallbackToSync = true;
+        } else {
+          shouldFallbackToSync = true;
+        }
+      } catch (streamErr) {
+        const msg = streamErr?.message || '';
+        const isClientRejection =
+          msg.includes('Execution request failed (4') || msg.includes('Execution stream error');
+        if (isClientRejection) {
+          throw streamErr;
+        }
+        shouldFallbackToSync = !gotDoneEvent;
+      } finally {
+        clearTimeout(streamTimer);
       }
 
-      if (!gotDoneEvent) {
+      if (shouldFallbackToSync && !gotDoneEvent) {
         const fallbackRes = await fetch(
           `${API_BASE}/workspaces/${workspaceId}/sandbox/run`,
           {
@@ -914,8 +981,8 @@ export default function SandboxIDE({
           throw new Error(fallbackData.detail || 'Execution request failed');
         }
         setRunResult({
-          stdout: fallbackData.stdout || '',
-          stderr: fallbackData.stderr || '',
+          stdout: stripAnsi(fallbackData.stdout || ''),
+          stderr: stripAnsi(fallbackData.stderr || ''),
           exit_code: fallbackData.exit_code,
           duration_ms: fallbackData.duration_ms || 0,
           artifacts: Array.isArray(fallbackData.artifacts) ? fallbackData.artifacts : [],
@@ -925,8 +992,9 @@ export default function SandboxIDE({
 
       await fetchSandboxState(activeFile || entry);
     } catch (err) {
-      setRunError(err.message || 'Failed to execute script.');
+      setRunError(stripAnsi(err?.message || 'Failed to execute script.'));
     } finally {
+      clearTimeout(streamTimer);
       setActiveRunId(null);
       setRunning(false);
     }
@@ -992,8 +1060,8 @@ export default function SandboxIDE({
         if (ev.event === 'run_done') {
           setLastRunFile(ev.entry_file || 'main.py');
           setRunResult({
-            stdout: ev.stdout || '',
-            stderr: ev.stderr || '',
+            stdout: stripAnsi(ev.stdout || ''),
+            stderr: stripAnsi(ev.stderr || ''),
             exit_code: ev.exit_code,
             duration_ms: ev.duration_ms || 0,
             artifacts: Array.isArray(ev.artifacts) ? ev.artifacts : [],
@@ -1006,8 +1074,8 @@ export default function SandboxIDE({
         if (finalPayload.meta) setMeta(finalPayload.meta);
         if (Array.isArray(finalPayload.files)) setFiles(finalPayload.files);
         setRunResult({
-          stdout: ver.stdout || '',
-          stderr: ver.stderr || '',
+          stdout: stripAnsi(ver.stdout || ''),
+          stderr: stripAnsi(ver.stderr || ''),
           exit_code: ver.exit_code,
           duration_ms: ver.duration_ms || 0,
           artifacts: Array.isArray(ver.artifacts) ? ver.artifacts : [],
@@ -2063,51 +2131,87 @@ export default function SandboxIDE({
                     )}
                   </div>
 
-                  {runResult && runResult.exit_code !== null && runResult.exit_code !== undefined && (
-                    <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                      {canAutoFix && (
-                        <button
-                          type="button"
-                          className="rg-sandbox-btn rg-sandbox-btn-primary rg-sandbox-btn-xs"
-                          disabled={tweaking || running}
-                          onClick={() => {
-                            const fixTarget =
-                              lastRunFile && files.includes(lastRunFile)
-                                ? lastRunFile
-                                : runTargetFile || activeFile;
-                            requestTweak(
-                              `Fix the error in ${fixTarget} shown in the stderr traceback so the script runs cleanly.`,
-                              fixTarget
-                            );
-                          }}
-                        >
-                          <Wrench size={12} />
-                          <span>{tweaking ? 'Diagnosing…' : 'Auto-Fix Error'}</span>
-                        </button>
-                      )}
+                  <div className="rg-sandbox-terminal-head-actions">
+                    {running ? (
                       <button
                         type="button"
                         className="rg-sandbox-btn rg-sandbox-btn-secondary rg-sandbox-btn-xs"
-                        onClick={handleLogToGraph}
-                        disabled={!onLogResult || loggingToGraph || loggedSuccess}
+                        style={{ color: 'var(--status-danger)', borderColor: 'var(--status-danger-border)' }}
+                        onClick={handleStopRun}
+                        title="Stop running script"
                       >
-                        {loggingToGraph ? (
-                          <Loader2 size={12} className="rg-spin" />
-                        ) : loggedSuccess ? (
-                          <Check size={12} />
-                        ) : (
-                          <ArrowUpRight size={13} />
-                        )}
-                        <span>
-                          {loggingToGraph
-                            ? 'Logging…'
-                            : loggedSuccess
-                              ? 'Logged to Graph'
-                              : 'Log Result to Graph'}
-                        </span>
+                        <Square size={11} fill="currentColor" />
+                        <span>Stop</span>
                       </button>
-                    </div>
-                  )}
+                    ) : (
+                      <button
+                        type="button"
+                        className="rg-sandbox-btn rg-sandbox-btn-primary rg-sandbox-btn-xs"
+                        onClick={handleRunFile}
+                        disabled={!runTargetFile || verifyingLoop}
+                        title={`Run ${runTargetFile || 'main.py'}`}
+                      >
+                        <Play size={11} />
+                        <span>Run File</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="rg-sandbox-btn rg-sandbox-btn-secondary rg-sandbox-btn-xs"
+                      onClick={handleClearTerminal}
+                      disabled={running || (!runResult && !runError)}
+                      title="Clear terminal output"
+                    >
+                      <span>Clear</span>
+                    </button>
+
+                    {runResult && runResult.exit_code !== null && runResult.exit_code !== undefined && (
+                      <>
+                        {canAutoFix && (
+                          <button
+                            type="button"
+                            className="rg-sandbox-btn rg-sandbox-btn-primary rg-sandbox-btn-xs"
+                            disabled={tweaking || running}
+                            onClick={() => {
+                              const fixTarget =
+                                lastRunFile && files.includes(lastRunFile)
+                                  ? lastRunFile
+                                  : runTargetFile || activeFile;
+                              requestTweak(
+                                `Fix the error in ${fixTarget} shown in the stderr traceback so the script runs cleanly.`,
+                                fixTarget
+                              );
+                            }}
+                          >
+                            <Wrench size={12} />
+                            <span>{tweaking ? 'Diagnosing…' : 'Auto-Fix Error'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="rg-sandbox-btn rg-sandbox-btn-secondary rg-sandbox-btn-xs"
+                          onClick={handleLogToGraph}
+                          disabled={!onLogResult || loggingToGraph || loggedSuccess}
+                        >
+                          {loggingToGraph ? (
+                            <Loader2 size={12} className="rg-spin" />
+                          ) : loggedSuccess ? (
+                            <Check size={12} />
+                          ) : (
+                            <ArrowUpRight size={13} />
+                          )}
+                          <span>
+                            {loggingToGraph
+                              ? 'Logging…'
+                              : loggedSuccess
+                                ? 'Logged to Graph'
+                                : 'Log Result to Graph'}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {logResultError && (
