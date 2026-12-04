@@ -2,6 +2,7 @@ import { Handle, Position } from '@xyflow/react';
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   CheckCircle2,
   Code2,
   Database,
@@ -90,6 +91,11 @@ export default function ResearchNode({ id, data, selected }) {
   }
 
   const exitCode = parsedMeta?.exit_code;
+  const verdict = parsedMeta?.verdict;
+  const isNodeVerified = verdict ? verdict === 'PASS' && exitCode === 0 : exitCode === 0;
+  const isPendingApproval = Boolean(data?.isPendingApproval);
+  const isApprovalBusy = Boolean(data?.isApprovalBusy);
+  const isVirtualPending = isPendingApproval && String(id || '').startsWith('pending_node_');
   const paramCount = parsedMeta?.parameters ? Object.keys(parsedMeta.parameters).length : 0;
   const hasFooter =
     tags.length > 0 ||
@@ -98,13 +104,11 @@ export default function ResearchNode({ id, data, selected }) {
     domain ||
     paramCount > 0 ||
     exitCode !== undefined ||
-    nodeType === 'code' ||
-    nodeType === 'experiment' ||
-    nodeType === 'paper';
+    (!isVirtualPending && (nodeType === 'code' || nodeType === 'experiment' || nodeType === 'paper'));
 
   return (
     <div
-      className={`rg-research-node ${selected ? 'is-selected' : ''}`}
+      className={`rg-research-node ${selected ? 'is-selected' : ''} ${isPendingApproval ? 'is-pending-review' : ''}`}
       data-node-type={nodeType}
       style={
         isGroup
@@ -125,7 +129,10 @@ export default function ResearchNode({ id, data, selected }) {
             <TypeIcon size={12} strokeWidth={1.8} style={{ color: dotColor }} aria-hidden="true" />
             <span>{typeStyle?.label || nodeType}</span>
           </span>
-          {exitCode === 0 && (
+          {isPendingApproval && (
+            <span className="rg-pending-node-pill">Proposed</span>
+          )}
+          {isNodeVerified && !isPendingApproval && (
             <span
               className="rg-meta-chip"
               style={{
@@ -137,7 +144,7 @@ export default function ResearchNode({ id, data, selected }) {
               Verified
             </span>
           )}
-          {typeof exitCode === 'number' && exitCode !== 0 && (
+          {!isNodeVerified && (typeof exitCode === 'number' || verdict === 'FAIL') && (
             <span
               className="rg-meta-chip"
               style={{
@@ -146,23 +153,25 @@ export default function ResearchNode({ id, data, selected }) {
                 backgroundColor: 'var(--status-danger-bg)',
               }}
             >
-              Exit {exitCode}
+              {verdict === 'FAIL' && exitCode === 0 ? 'Logic Fail' : `Exit ${exitCode}`}
             </span>
           )}
         </div>
 
-        <button
-          type="button"
-          className="rg-node-delete nodrag nopan"
-          onClick={(e) => {
-            e.stopPropagation();
-            data?.onDelete?.(id);
-          }}
-          title="Delete node"
-          aria-label={`Delete ${data?.title || 'node'}`}
-        >
-          <X size={13} strokeWidth={2} />
-        </button>
+        {!isPendingApproval && (
+          <button
+            type="button"
+            className="rg-node-delete nodrag nopan"
+            onClick={(e) => {
+              e.stopPropagation();
+              data?.onDelete?.(id);
+            }}
+            title="Delete node"
+            aria-label={`Delete ${data?.title || 'node'}`}
+          >
+            <X size={13} strokeWidth={2} />
+          </button>
+        )}
       </div>
 
       <div className="rg-research-node-title" title={data?.title}>
@@ -204,7 +213,7 @@ export default function ResearchNode({ id, data, selected }) {
           </div>
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: 'auto' }}>
-            {(nodeType === 'code' || nodeType === 'experiment') && data?.onOpenSandbox && (
+            {!isVirtualPending && (nodeType === 'code' || nodeType === 'experiment') && data?.onOpenSandbox && (
               <button
                 type="button"
                 className="rg-node-action-btn nodrag nopan"
@@ -218,7 +227,7 @@ export default function ResearchNode({ id, data, selected }) {
                 <span>Open IDE</span>
               </button>
             )}
-            {nodeType === 'paper' && data?.onOpenSandbox && (
+            {!isVirtualPending && nodeType === 'paper' && data?.onOpenSandbox && (
               <button
                 type="button"
                 className="rg-node-action-btn nodrag nopan"
@@ -245,6 +254,37 @@ export default function ResearchNode({ id, data, selected }) {
               </a>
             )}
           </div>
+        </div>
+      )}
+
+      {isPendingApproval && (
+        <div className="rg-node-approval-bar nodrag nopan">
+          <button
+            type="button"
+            className="rg-node-approve-btn"
+            disabled={isApprovalBusy}
+            onClick={(e) => {
+              e.stopPropagation();
+              data?.onApprovePending?.();
+            }}
+            title="Accept and add to workspace"
+          >
+            <Check size={12} strokeWidth={2.4} />
+            <span>{isApprovalBusy ? 'Adding...' : 'Accept'}</span>
+          </button>
+          <button
+            type="button"
+            className="rg-node-reject-btn"
+            disabled={isApprovalBusy}
+            onClick={(e) => {
+              e.stopPropagation();
+              data?.onRejectPending?.();
+            }}
+            title="Reject proposed node"
+          >
+            <X size={12} strokeWidth={2.4} />
+            <span>Reject</span>
+          </button>
         </div>
       )}
 

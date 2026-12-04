@@ -276,11 +276,46 @@ def init_db():
             )
             cur.execute(
                 """
+                CREATE TABLE IF NOT EXISTS sandbox_runs (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                    sandbox_node_id TEXT DEFAULT NULL,
+                    user_id TEXT DEFAULT NULL,
+                    entry_file TEXT DEFAULT 'main.py',
+                    status TEXT DEFAULT 'completed',
+                    exit_code INTEGER DEFAULT NULL,
+                    duration_ms INTEGER DEFAULT 0,
+                    stdout TEXT DEFAULT '',
+                    stderr TEXT DEFAULT '',
+                    metrics_json TEXT DEFAULT '{}',
+                    verdict TEXT DEFAULT '',
+                    rounds INTEGER DEFAULT 0,
+                    artifacts_json TEXT DEFAULT '[]',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS usage_events (
+                    id SERIAL PRIMARY KEY,
+                    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                    user_id TEXT DEFAULT NULL,
+                    kind TEXT NOT NULL,
+                    amount DOUBLE PRECISION DEFAULT 0.0,
+                    meta_json TEXT DEFAULT '{}',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            cur.execute(
+                """
                 INSERT INTO agents (id, name, role) VALUES
                     ('agent_reader', 'Reader Agent', 'reader'),
                     ('agent_clusterer', 'Clusterer Agent', 'clusterer'),
                     ('agent_coder', 'Experiment Agent', 'coder'),
                     ('agent_debugger', 'Debugger Agent', 'debugger'),
+                    ('agent_verifier', 'Logical Verifier Bot', 'verifier'),
                     ('agent_planner', 'Harness Agent', 'planner')
                 ON CONFLICT (id) DO NOTHING;
                 """

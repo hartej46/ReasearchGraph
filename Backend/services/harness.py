@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 
@@ -5,7 +6,11 @@ from core.llm import call_llm_json
 from core.ws import ws_manager
 from services import project_sandbox
 from services.agents import get_free_position
-from services.paper_scaffold import META_FILENAME, run_paper_autopilot
+from services.paper_scaffold import (
+    META_FILENAME,
+    run_paper_autopilot,
+    run_verify_and_fix_loop_on_sandbox,
+)
 from services.sandbox import run_general_experiment
 from services.tools import (
     fetch_url,
@@ -50,6 +55,7 @@ MUTATION_TOOLS = {
     "write_sandbox_file",
     "install_sandbox_deps",
     "run_sandbox_script",
+    "verify_sandbox_loop",
 }
 
 
@@ -68,6 +74,8 @@ def _resolve_ref_id(
     value: str | None,
     db,
     ref_map: dict[str, str] | None = None,
+    *,
+    require_existing: bool = False,
 ) -> str:
     raw = str(value or "").strip()
     if not raw:
@@ -90,15 +98,24 @@ def _resolve_ref_id(
                 return exact["id"]
 
         cur.execute(
-            "SELECT id, metadata_json FROM nodes WHERE workspace_id = %s ORDER BY created_at DESC LIMIT 120",
+            "SELECT id, title, url, metadata_json FROM nodes WHERE workspace_id = %s ORDER BY created_at DESC LIMIT 120",
             (workspace_id,),
         )
-        for row in cur.fetchall():
+        rows = cur.fetchall()
+        for row in rows:
             meta = _safe_json_loads(row.get("metadata_json"), {})
             if str(meta.get("ref") or "").strip() == ref_key:
                 return row["id"]
 
-    return raw
+        # Match arXiv IDs or titles if LLM passed an arXiv id/URL/title instead of UUID
+        needle = ref_key.lower()
+        for row in rows:
+            url_val = str(row.get("url") or "").lower()
+            title_val = str(row.get("title") or "").lower()
+            if needle and ((len(needle) >= 6 and needle in url_val) or needle == title_val):
+                return row["id"]
+
+    return "" if require_existing else raw
 
 
 def _collect_connected_context(workspace_id: str, node_id: str, db) -> dict:
@@ -235,6 +252,16 @@ def _snapshot_graph(workspace_id: str, db) -> dict:
     return {"nodes": compact_nodes, "edges": edges, "sandbox_files": sandbox_files}
 
 
+def _agent_for_tool(tool_name: str) -> str:
+    if tool_name in {"build_sandbox", "write_sandbox_file", "install_sandbox_deps", "run_sandbox_script", "run_experiment"}:
+        return "agent_coder"
+    if tool_name in {"verify_sandbox_loop"}:
+        return "agent_verifier"
+    if tool_name in {"create_node", "update_node", "connect_nodes", "update_edge_review"}:
+        return "agent_reader"
+    return "agent_planner"
+
+
 def _format_action_label(tool: str, args: dict) -> str:
     if tool == "create_node":
         ntype = str(args.get("type") or "note").upper()
@@ -261,6 +288,8 @@ def _format_action_label(tool: str, args: dict) -> str:
         return "[INSTALL DEPS] requirements.txt"
     if tool == "run_sandbox_script":
         return f"[RUN SCRIPT] {args.get('entry_file', 'main.py')}"
+    if tool == "verify_sandbox_loop":
+        return f"[VERIFY & FIX LOOP] {str(args.get('sandbox_node_id') or 'sandbox')[:24]}"
     return f"[{tool.upper()}]"
 
 
@@ -528,7 +557,13 @@ async def execute_harness_action(
         }
 
     if tool == "build_sandbox":
-        paper_node_id = _resolve_ref_id(workspace_id, args.get("paper_node_id"), db, ref_map=ref_map)
+        paper_node_id = _resolve_ref_id(
+            workspace_id,
+            args.get("paper_node_id"),
+            db,
+            ref_map=ref_map,
+            require_existing=True,
+        )
         if not paper_node_id:
             with db.cursor() as cur:
                 cur.execute(
@@ -539,12 +574,34 @@ async def execute_harness_action(
                 if row:
                     paper_node_id = row["id"]
         if not paper_node_id:
-            raise ValueError("No paper node found in workspace for build_sandbox")
+            fallback_title = str(args.get("paper_title") or args.get("title") or args.get("goal") or "Research Paper").strip()[:120]
+            paper_node_id = uuid.uuid4().hex
+            px, py = await get_free_position(workspace_id, 120.0, 120.0, db)
+            with db.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO nodes (id, workspace_id, type, title, url, content, metadata_json, tags_json, pos_x, pos_y)
+                    VALUES (%s, %s, 'paper', %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        paper_node_id,
+                        workspace_id,
+                        fallback_title,
+                        str(args.get("paper_url") or ""),
+                        str(args.get("goal") or ""),
+                        json.dumps({"ref": "paper_1"}),
+                        json.dumps(["paper"]),
+                        px,
+                        py,
+                    ),
+                )
+            db.commit()
         auto_res = await run_paper_autopilot(
             workspace_id,
             paper_node_id,
             db,
             llm_config=llm_config,
+            verifier_config=verifier_config,
         )
         code_node_id = auto_res.get("code_node_id")
         if code_node_id:
@@ -622,6 +679,36 @@ async def execute_harness_action(
             "stderr": (run_res.get("stderr") or "")[-1500:],
         }
 
+    if tool == "verify_sandbox_loop":
+        raw_sid = args.get("sandbox_node_id")
+        sandbox_node_id = _resolve_ref_id(workspace_id, raw_sid, db, ref_map=ref_map) if raw_sid else None
+        if not sandbox_node_id:
+            with db.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM nodes WHERE workspace_id = %s AND type = 'code' ORDER BY created_at DESC LIMIT 1",
+                    (workspace_id,),
+                )
+                row = cur.fetchone()
+                if row:
+                    sandbox_node_id = row["id"]
+        loop_res = await run_verify_and_fix_loop_on_sandbox(
+            workspace_id=workspace_id,
+            sandbox_node_id=sandbox_node_id,
+            db=db,
+            llm_config=llm_config,
+            verifier_config=verifier_config,
+            max_repairs=int(args.get("max_rounds") or 3),
+        )
+        ver = loop_res.get("verification") or {}
+        return {
+            "tool": tool,
+            "node_id": sandbox_node_id,
+            "sandbox_node_id": sandbox_node_id,
+            "result_node_id": loop_res.get("result_node_id"),
+            "verification": ver,
+            "files": loop_res.get("files"),
+        }
+
     raise ValueError(f"Unhandled tool: {tool}")
 
 
@@ -634,19 +721,22 @@ async def _run_read_tool(
 ) -> dict:
     try:
         if tool_name == "fetch_url":
-            return await fetch_url(str(args.get("url") or ""))
+            return await asyncio.wait_for(fetch_url(str(args.get("url") or "")), timeout=12.0)
         if tool_name == "search_arxiv":
-            return {"results": await search_arxiv(str(args.get("query") or ""), max_results=4)}
+            return {"results": await asyncio.wait_for(search_arxiv(str(args.get("query") or ""), max_results=4), timeout=12.0)}
         if tool_name == "search_huggingface":
-            return await search_huggingface(
-                str(args.get("query") or ""),
-                kind=str(args.get("kind") or "all"),
-                max_results=4,
+            return await asyncio.wait_for(
+                search_huggingface(
+                    str(args.get("query") or ""),
+                    kind=str(args.get("kind") or "all"),
+                    max_results=4,
+                ),
+                timeout=12.0,
             )
         if tool_name == "search_github":
-            return {"results": await search_github(str(args.get("query") or ""), max_results=4)}
+            return {"results": await asyncio.wait_for(search_github(str(args.get("query") or ""), max_results=4), timeout=12.0)}
         if tool_name == "web_search":
-            return {"results": await web_search(str(args.get("query") or ""), max_results=4)}
+            return {"results": await asyncio.wait_for(web_search(str(args.get("query") or ""), max_results=4), timeout=12.0)}
         if tool_name == "get_node_context":
             nid = _resolve_ref_id(workspace_id, args.get("node_id"), db, ref_map=ref_map)
             return _collect_connected_context(workspace_id, nid, db)
@@ -722,7 +812,7 @@ You MUST reply ONLY with valid JSON matching this exact schema:
   ],
   "proposed_actions": [
     {
-      "tool": "create_node|update_node|connect_nodes|delete_node|delete_edge|build_sandbox|write_sandbox_file|install_sandbox_deps|run_sandbox_script|run_experiment",
+      "tool": "create_node|update_node|connect_nodes|delete_node|delete_edge|build_sandbox|write_sandbox_file|install_sandbox_deps|run_sandbox_script|verify_sandbox_loop|run_experiment",
       "args": { ... },
       "reason": "Why this action helps the researcher's request"
     }
@@ -751,6 +841,7 @@ Tool argument schemas:
   - write_sandbox_file: {"path": "e.g. main.py", "content": "full python/text file content", "sandbox_node_id": "optional code node id or $sandbox_1"}
   - install_sandbox_deps: {"sandbox_node_id": "optional code node id or $sandbox_1"}
   - run_sandbox_script: {"entry_file": "main.py", "sandbox_node_id": "optional code node id or $sandbox_1"}
+  - verify_sandbox_loop: {"sandbox_node_id": "optional code node id or $sandbox_1", "max_rounds": 3} (triggers Agent 1 Builder <-> Agent 2 Logical Verifier Bot loop to verify results against the paper and iteratively fix code!)
   - run_experiment: {"goal": "concise benchmark or script goal"}
 
 CRITICAL AGENT RULES:
@@ -758,11 +849,12 @@ CRITICAL AGENT RULES:
    - FIRST use `read_tools` (`search_arxiv`, `search_huggingface`, `search_github`, `fetch_url`) to gather real titles, URLs, abstracts, datasets, and repos before creating nodes!
    - Create the main paper node with `"ref": "paper_1"` if it does not already exist on the canvas, and ALWAYS connect every related paper, Hugging Face dataset/model (`type: "dataset"` or `"code"`), GitHub repo (`type: "code"`), and sandbox node back to `"connect_to_id": "$paper_1"` (or the existing paper's `node_id`) so the graph is properly wired and data flows downstream!
    - Include `"parameters"` when relevant so downstream nodes & sandboxes automatically receive `upstream_context.json`.
-   - Call `build_sandbox` with `"paper_node_id": "$paper_1"` (or existing paper `node_id`) and `"ref": "sandbox_1"` to generate a runnable multi-file reproduction project.
+   - Call `build_sandbox` with `"paper_node_id": "$paper_1"` (or existing paper `node_id`) and `"ref": "sandbox_1"` to automatically create the code node, write the reproduction repository, and run the two-agent Builder <-> Logical Verifier Bot loop until results pass!
 2. When Auto-apply is active (`auto_approve=true` in observations) and you build/edit/run sandbox code:
-   - Inspect tool outputs! If `run_sandbox_script` or `build_sandbox` has a non-zero `exit_code` or missing feature, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` to fix the code, and call `run_sandbox_script` again to verify `exit_code == 0`.
-   - Never claim you verified or ran code unless a tool observation confirms `exit_code == 0`.
-   - Once verified, create/update a connected `result` node (`connect_to_id: "$sandbox_1"` or code node id) with the observed metrics and set `"done": true`.
+   - Inspect tool outputs! `build_sandbox` and `verify_sandbox_loop` return `verification.verdict` (`PASS` or `FAIL`), `verification.verifier_reasoning`, `verification.checks`, and `verification.dialogue`.
+   - If `verdict == "FAIL"` or `exit_code != 0`, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` / `verify_sandbox_loop` to fix the code, and verify `verdict == "PASS"` and `exit_code == 0`.
+   - Never claim results are faithfully reproduced unless tool observations confirm `exit_code == 0` AND Logical Verifier `verdict == "PASS"`.
+   - Once verified, report the verified metrics and the Logical Verifier Bot's check summary, then set `"done": true`.
 3. Never invent fake existing node IDs; for nodes created in the same batch or earlier steps, reference them using `"$<ref>"`."""
 
     max_steps = 8 if auto_approve else 5
@@ -803,6 +895,7 @@ CRITICAL AGENT RULES:
             final_reply = str(reply.get("reply") or final_thought or "").strip()
 
             ran_any_tool = False
+            ran_read_tool = False
             read_calls = reply.get("read_tools") or []
             if isinstance(read_calls, list) and read_calls:
                 for idx_c, call in enumerate(read_calls[:4]):
@@ -810,6 +903,7 @@ CRITICAL AGENT RULES:
                     t_args = call.get("args") or {}
                     if t_name in READ_TOOLS:
                         ran_any_tool = True
+                        ran_read_tool = True
                         await ws_manager.broadcast(
                             workspace_id,
                             {
@@ -872,11 +966,12 @@ CRITICAL AGENT RULES:
                         cur.execute(
                             """
                             INSERT INTO agent_logs (workspace_id, agent_id, node_id, action, reasoning, payload_json, approval_status)
-                            VALUES (%s, 'agent_planner', %s, %s, %s, %s, 'approved')
+                            VALUES (%s, %s, %s, %s, %s, %s, 'approved')
                             RETURNING id
                             """,
                             (
                                 workspace_id,
+                                _agent_for_tool(tool_name),
                                 res.get("node_id"),
                                 action_label,
                                 reason,
@@ -892,7 +987,7 @@ CRITICAL AGENT RULES:
             else:
                 if valid_actions:
                     proposed_actions.extend(valid_actions)
-                if reply.get("done") or proposed_actions or not ran_any_tool:
+                if reply.get("done") or (not ran_read_tool and (proposed_actions or not ran_any_tool)):
                     break
 
         if not auto_approve:
@@ -906,11 +1001,12 @@ CRITICAL AGENT RULES:
                     cur.execute(
                         """
                         INSERT INTO agent_logs (workspace_id, agent_id, action, reasoning, payload_json, approval_status)
-                        VALUES (%s, 'agent_planner', %s, %s, %s, 'pending')
+                        VALUES (%s, %s, %s, %s, %s, 'pending')
                         RETURNING id
                         """,
                         (
                             workspace_id,
+                            _agent_for_tool(tool_name),
                             action_label,
                             reason,
                             json.dumps(payload),

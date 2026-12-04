@@ -4022,9 +4022,9 @@ samp {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 12px;
-  padding: 24px;
+  padding: 24px 20px;
   overflow-y: auto;
   background-image: radial-gradient(var(--border-paper) 1px, transparent 1px);
   background-size: 20px 20px;
@@ -4033,14 +4033,15 @@ samp {
 .rg-sandbox-empty-card {
   width: 100%;
   max-width: 560px;
-  padding: 26px 28px;
+  margin: auto 0;
+  padding: 24px 28px;
   border-radius: 12px;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-paper);
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .rg-sandbox-empty-header {
@@ -4180,9 +4181,9 @@ samp {
 
 .rg-sandbox-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 6px;
   border-bottom: 1px solid var(--border-paper);
   background-color: var(--bg-subtle);
 }
@@ -4191,16 +4192,19 @@ samp {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 30px;
+  gap: 4px;
+  height: 29px;
+  padding: 0 5px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .rg-sandbox-tab.is-active {
@@ -5026,4 +5030,461 @@ samp {
 .rg-compare-table td:first-child {
   font-weight: 500;
   color: var(--text-ink);
+}
+
+/* Proposed / Pending Approval Canvas Node Glow & Inline Controls */
+@keyframes rgPendingPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 3px rgba(21, 128, 61, 0.16), 0 8px 20px rgba(21, 128, 61, 0.16);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(21, 128, 61, 0.28), 0 10px 24px rgba(21, 128, 61, 0.24);
+  }
+}
+
+.rg-research-node.is-pending-review {
+  border: 1.5px solid var(--accent-forest) !important;
+  background-color: var(--bg-surface);
+  animation: rgPendingPulse 2.6s ease-in-out infinite;
+}
+
+.rg-pending-node-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--accent-forest);
+  background-color: var(--accent-forest-soft);
+  border: 1px solid var(--accent-forest-border);
+}
+
+.rg-node-approval-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--accent-forest-border);
+}
+
+.rg-node-approve-btn,
+.rg-node-reject-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.rg-node-approve-btn {
+  background-color: var(--accent-forest);
+  color: #FFFFFF;
+  border: 1px solid var(--accent-forest);
+}
+
+.rg-node-approve-btn:hover:not(:disabled) {
+  background-color: var(--accent-forest-hover);
+}
+
+.rg-node-reject-btn {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+  border: 1px solid var(--status-danger-border);
+}
+
+.rg-node-reject-btn:hover:not(:disabled) {
+  background-color: rgba(185, 28, 28, 0.14);
+}
+
+.rg-node-approve-btn:disabled,
+.rg-node-reject-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Antigravity-Style Pending Changes Tray Above Chat Input */
+.rg-pending-tray {
+  border-top: 1px solid var(--border-paper);
+  background-color: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+}
+
+.rg-pending-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+}
+
+.rg-pending-tray-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-ink);
+}
+
+.rg-pending-tray-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--accent-forest);
+}
+
+.rg-pending-tray-bulk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rg-pending-tray-list {
+  max-height: 144px;
+  overflow-y: auto;
+  padding: 0 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rg-pending-tray-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-paper);
+}
+
+.rg-pending-tray-label {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text-ink);
+}
+
+.rg-pending-tray-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rg-pending-tray-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rg-tray-icon-accept,
+.rg-tray-icon-reject {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.rg-tray-icon-accept {
+  background-color: var(--accent-forest-soft);
+  color: var(--accent-forest);
+  border: 1px solid var(--accent-forest-border);
+}
+
+.rg-tray-icon-accept:hover:not(:disabled) {
+  background-color: var(--accent-forest);
+  color: #FFFFFF;
+}
+
+.rg-tray-icon-reject {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+  border: 1px solid var(--status-danger-border);
+}
+
+.rg-tray-icon-reject:hover:not(:disabled) {
+  background-color: var(--status-danger);
+  color: #FFFFFF;
+}
+
+/* SaaS Sandbox IDE Upgrades */
+.rg-sandbox-usage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-paper);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.rg-sandbox-file-tabs {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px 0;
+  border-bottom: 1px solid var(--border-paper);
+  background-color: var(--bg-subtle);
+  overflow-x: auto;
+}
+
+.rg-sandbox-file-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 6px 6px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rg-sandbox-file-tab.is-active {
+  background-color: var(--bg-canvas);
+  color: var(--text-ink);
+  border-color: var(--border-paper);
+  font-weight: 600;
+}
+
+.rg-sandbox-file-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  color: var(--text-muted);
+}
+
+.rg-sandbox-file-tab-close:hover {
+  background-color: var(--border-paper);
+  color: var(--text-ink);
+}
+
+.rg-sandbox-cm-host {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.rg-sandbox-cm-host .cm-editor {
+  height: 100%;
+}
+
+.rg-sandbox-file-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.rg-sandbox-file-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.rg-sandbox-file-row:hover .rg-sandbox-file-row-actions,
+.rg-sandbox-file-row:focus-within .rg-sandbox-file-row-actions {
+  opacity: 1;
+}
+
+.rg-sandbox-file-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.rg-sandbox-file-icon-btn:hover {
+  background-color: var(--bg-subtle);
+  color: var(--text-ink);
+}
+
+.rg-sandbox-file-icon-btn.is-danger:hover {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+}
+
+/* Unified Diff Viewer */
+.rg-diff-viewer {
+  border: 1px solid var(--border-paper);
+  border-radius: 8px;
+  background-color: var(--bg-canvas);
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.rg-diff-header {
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--border-paper);
+  background-color: var(--bg-subtle);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.rg-diff-lines {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.rg-diff-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 1px 8px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.rg-diff-line.is-add {
+  background-color: rgba(21, 128, 61, 0.11);
+  color: #166534;
+}
+
+.rg-diff-line.is-del {
+  background-color: rgba(185, 28, 28, 0.11);
+  color: #991B1B;
+}
+
+.rg-diff-line.is-hunk {
+  background-color: var(--bg-subtle);
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+[data-theme='dark'] .rg-diff-line.is-add {
+  background-color: rgba(34, 197, 94, 0.16);
+  color: #86EFAC;
+}
+
+[data-theme='dark'] .rg-diff-line.is-del {
+  background-color: rgba(239, 68, 68, 0.16);
+  color: #FCA5A5;
+}
+
+.rg-diff-sign {
+  width: 14px;
+  flex-shrink: 0;
+  user-select: none;
+  font-weight: 700;
+}
+
+.rg-diff-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Run History & Plot Artifacts */
+.rg-sandbox-run-card {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-paper);
+  background-color: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.rg-sandbox-run-card:hover {
+  border-color: var(--border-strong);
+  background-color: var(--bg-subtle);
+}
+
+.rg-sandbox-metrics-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rg-sandbox-metric-chip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-paper);
+  color: var(--text-ink);
+}
+
+.rg-sandbox-artifact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.rg-sandbox-artifact-card {
+  border: 1px solid var(--border-paper);
+  border-radius: 8px;
+  padding: 6px;
+  background-color: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rg-sandbox-artifact-card img {
+  width: 100%;
+  max-height: 170px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #FFFFFF;
 }

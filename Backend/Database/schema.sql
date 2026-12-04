@@ -123,5 +123,6 @@ INSERT INTO agents (id, name, role) VALUES
     ('agent_clusterer', 'Clusterer Agent', 'clusterer'),
     ('agent_coder', 'Experiment Agent', 'coder'),
     ('agent_debugger', 'Debugger Agent', 'debugger'),
+    ('agent_verifier', 'Logical Verifier Bot', 'verifier'),
     ('agent_planner', 'Harness Agent', 'planner')
 ON CONFLICT (id) DO NOTHING;

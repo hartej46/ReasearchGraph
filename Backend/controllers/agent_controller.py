@@ -216,8 +216,21 @@ async def process_log_decision(
                     llm_config=llm_config,
                     verifier_config=verifier_config,
                 )
+                if exec_res.get("node_id"):
+                    with db.cursor() as cur:
+                        cur.execute(
+                            "UPDATE agent_logs SET node_id = %s WHERE id = %s",
+                            (exec_res["node_id"], log_id),
+                        )
+                    db.commit()
                 return {"status": body.decision, "log_id": log_id, "executed": exec_res}
             except Exception as exc:
+                with db.cursor() as cur:
+                    cur.execute(
+                        "UPDATE agent_logs SET approval_status = 'pending' WHERE id = %s",
+                        (log_id,),
+                    )
+                db.commit()
                 raise HTTPException(status_code=400, detail=str(exc))
 
         if log_row["agent_id"] == "agent_coder":
@@ -256,16 +269,6 @@ async def approve_all_pending_logs(
 
     for row in pending_rows:
         log_id = row["id"]
-        with db.cursor() as cur:
-            cur.execute(
-                "UPDATE agent_logs SET approval_status = 'approved' WHERE id = %s AND approval_status = 'pending'",
-                (log_id,),
-            )
-            if cur.rowcount == 0:
-                db.rollback()
-                continue
-        db.commit()
-
         payload = {}
         try:
             payload = json.loads(row.get("payload_json") or "{}")
@@ -282,22 +285,36 @@ async def approve_all_pending_logs(
                     verifier_config=verifier_config,
                     ref_map=ref_map,
                 )
+                with db.cursor() as cur:
+                    cur.execute(
+                        "UPDATE agent_logs SET approval_status = 'approved', node_id = COALESCE(%s, node_id) WHERE id = %s AND approval_status = 'pending'",
+                        (res.get("node_id"), log_id),
+                    )
+                db.commit()
                 executed.append({"log_id": log_id, **res})
-                if res.get("node_id"):
-                    with db.cursor() as cur:
-                        cur.execute(
-                            "UPDATE agent_logs SET node_id = %s WHERE id = %s",
-                            (res["node_id"], log_id),
-                        )
-                    db.commit()
             except Exception as exc:
+                db.rollback()
                 errors.append({"log_id": log_id, "error": str(exc)})
         elif row["agent_id"] == "agent_coder":
             try:
                 await execute_experiment_with_debugger(workspace_id, db, llm_config=llm_config)
+                with db.cursor() as cur:
+                    cur.execute(
+                        "UPDATE agent_logs SET approval_status = 'approved' WHERE id = %s AND approval_status = 'pending'",
+                        (log_id,),
+                    )
+                db.commit()
                 executed.append({"log_id": log_id, "tool": "agent_coder"})
             except Exception as exc:
+                db.rollback()
                 errors.append({"log_id": log_id, "error": str(exc)})
+        else:
+            with db.cursor() as cur:
+                cur.execute(
+                    "UPDATE agent_logs SET approval_status = 'approved' WHERE id = %s AND approval_status = 'pending'",
+                    (log_id,),
+                )
+            db.commit()
 
     with db.cursor() as cur:
         cur.execute("UPDATE agents SET status = 'idle'")
@@ -307,6 +324,34 @@ async def approve_all_pending_logs(
         workspace_id,
         {"event": "graph_updated", "workspace_id": workspace_id, "agent_id": "agent_planner"},
     )
+    return {
+        "approved_count": len(executed),
+        "executed": executed,
+        "errors": errors,
+    }
+
+
+async def reject_all_pending_logs(workspace_id: str, db) -> dict:
+    """Reject all pending proposed actions for a workspace."""
+    with db.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE agent_logs
+            SET approval_status = 'rejected'
+            WHERE workspace_id = %s AND approval_status = 'pending'
+            RETURNING id
+            """,
+            (workspace_id,),
+        )
+        rejected_rows = cur.fetchall()
+        cur.execute("UPDATE agents SET status = 'idle' WHERE status = 'waiting_approval'")
+    db.commit()
+
+    await ws_manager.broadcast(
+        workspace_id,
+        {"event": "graph_updated", "workspace_id": workspace_id, "agent_id": "agent_planner"},
+    )
+    return {"rejected_count": len(rejected_rows)}
 
     return {
         "approved_count": len(pending_rows),

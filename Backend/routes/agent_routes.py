@@ -14,6 +14,7 @@ from controllers.agent_controller import (
     process_log_decision,
     rate_agent,
     reactivate_agent,
+    reject_all_pending_logs,
     request_reproduction_experiment,
     retire_agent,
     run_harness,
@@ -139,6 +140,14 @@ async def approve_all_logs_endpoint(
         db,
         verifier_config=verifier_config,
     )
+
+
+@router.post("/workspaces/{workspace_id}/logs/reject-all")
+async def reject_all_logs_endpoint(
+    workspace_id: str,
+    db=Depends(get_db),
+):
+    return await reject_all_pending_logs(workspace_id, db)
 
 
 @router.post("/workspaces/{workspace_id}/agents/what-if")
