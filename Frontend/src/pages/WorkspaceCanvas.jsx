@@ -135,7 +135,12 @@ function formatFriendlyActionTitle(log) {
   if (tag === 'ADD GITHUB REPO') return `Link code repository: ${rest}`;
   if (tag === 'UPDATE NODE') return `Update node: ${rest}`;
   if (tag === 'CONNECT') return `Connect nodes (${rest})`;
-  if (tag === 'BUILD SANDBOX') return `Prepare sandbox: ${rest}`;
+  if (tag === 'BUILD SANDBOX' || tag === 'PAPER AUTOPILOT') return `Build & verify sandbox: ${rest}`;
+  if (tag === 'BUILDER CODE') return `Builder wrote code: ${rest}`;
+  if (tag === 'BUILDER FIX') return `Builder fixed code: ${rest}`;
+  if (tag === 'VERIFIER PASS') return `Verifier passed: ${rest}`;
+  if (tag === 'VERIFIER FAIL') return `Verifier requested fix: ${rest}`;
+  if (tag === 'VERIFY & FIX LOOP') return `Verify & fix loop: ${rest}`;
   if (tag === 'RUN EXPERIMENT' || tag === 'SANDBOX RUN') return `Run experiment: ${rest}`;
   if (tag === 'WRITE FILE') return `Write sandbox file: ${rest}`;
   if (tag === 'RUN SCRIPT') return `Run script: ${rest}`;
@@ -268,7 +273,7 @@ export default function WorkspaceCanvas() {
   const [sandboxNodeId, setSandboxNodeId] = useState('');
   const [sandboxNodeTitle, setSandboxNodeTitle] = useState('');
   const [chatInput, setChatInput] = useState('');
-  const [chatAutoApprove, setChatAutoApprove] = useState(false);
+  const [chatAutoApprove, setChatAutoApprove] = useState(true);
   const [isChatSending, setIsChatSending] = useState(false);
   const [isEditingNode, setIsEditingNode] = useState(false);
   const [editTitle, setEditTitle] = useState('');
@@ -298,9 +303,21 @@ export default function WorkspaceCanvas() {
   const [mobilePane, setMobilePane] = useState('canvas');
   const [isListening, setIsListening] = useState(false);
   const [ratedLogs, setRatedLogs] = useState({});
+  const [isPendingTrayExpanded, setIsPendingTrayExpanded] = useState(true);
+  const [virtualMeasured, setVirtualMeasured] = useState({});
   const chatAbortRef = useRef(null);
   const recognitionRef = useRef(null);
+  const nodesRef = useRef([]);
+  const edgesRef = useRef([]);
   const supportsVoice = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+
+  useEffect(() => {
+    edgesRef.current = edges;
+  }, [edges]);
 
   const startSidebarResize = useCallback((e) => {
     e.preventDefault();
@@ -383,12 +400,104 @@ export default function WorkspaceCanvas() {
     [workspaceId, queueOfflineMutation]
   );
 
-  const openSandboxForNode = useCallback((nodeId = '', linkedPaperId = '', nodeTitle = '') => {
-    setSandboxNodeId(nodeId || '');
+  const openSandboxForNode = useCallback(async (nodeId = '', linkedPaperId = '', nodeTitle = '') => {
+    if (nodeId) {
+      setSandboxNodeId(nodeId);
+      setSandboxPaperNodeId(linkedPaperId || '');
+      setSandboxNodeTitle(nodeTitle || '');
+      setIsSandboxOpen(true);
+      return;
+    }
+
+    // Guard virtual unaccepted nodes before calling backend
+    if (String(linkedPaperId || '').startsWith('pending_node_')) {
+      setToast({
+        message: 'Accept this proposed paper node first before reproducing it in the Sandbox.',
+        type: 'error',
+      });
+      return;
+    }
+
+    // Clicked "Reproduce" on a paper node: reuse linked code sandbox if one already exists!
+    if (linkedPaperId && workspaceId) {
+      const directMetaNode = nodesRef.current.find(
+        (nd) =>
+          (nd.data?.type === 'code' || nd.data?.type === 'experiment') &&
+          nd.data?.paperNodeId === linkedPaperId
+      );
+      if (directMetaNode) {
+        setSandboxNodeId(directMetaNode.id);
+        setSandboxPaperNodeId(linkedPaperId);
+        setSandboxNodeTitle(directMetaNode.data?.title || nodeTitle || '');
+        setIsSandboxOpen(true);
+        return;
+      }
+
+      const linkedEdge = edgesRef.current.find(
+        (e) =>
+          (e.source === linkedPaperId || e.target === linkedPaperId) &&
+          nodesRef.current.some(
+            (nd) =>
+              (nd.id === e.target || nd.id === e.source) &&
+              nd.id !== linkedPaperId &&
+              (nd.data?.type === 'code' || nd.data?.type === 'experiment')
+          )
+      );
+      if (linkedEdge) {
+        const peerId = linkedEdge.source === linkedPaperId ? linkedEdge.target : linkedEdge.source;
+        const peerNode = nodesRef.current.find((nd) => nd.id === peerId);
+        if (peerNode) {
+          setSandboxNodeId(peerNode.id);
+          setSandboxPaperNodeId(linkedPaperId);
+          setSandboxNodeTitle(peerNode.data?.title || nodeTitle || '');
+          setIsSandboxOpen(true);
+          return;
+        }
+      }
+
+      // Otherwise run the two-agent Builder <-> Verifier reproduction autopilot directly!
+      setToast({
+        message: 'Experiment Agent writing code & Logical Verifier Bot checking reproduction...',
+        type: 'success',
+      });
+      try {
+        const res = await fetch(`${API}/workspaces/${workspaceId}/sandbox/autopilot`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
+          body: JSON.stringify({ node_id: linkedPaperId }),
+        });
+        const autoRes = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(autoRes?.detail || 'Autopilot reproduction failed');
+        }
+        await refreshGraph(workspaceId);
+        await fetchAgentData();
+        const ver = autoRes?.scaffold?.verification || {};
+        setToast({
+          message:
+            ver.verdict === 'PASS'
+              ? `Verified in ${ver.attempts || 1} round(s) by Logical Verifier Bot.`
+              : `Code generated (${ver.verdict || 'needs review'}) — open Sandbox IDE to inspect.`,
+          type: ver.verdict === 'PASS' ? 'success' : 'error',
+        });
+        if (autoRes?.code_node_id) {
+          setSandboxNodeId(autoRes.code_node_id);
+          setSandboxPaperNodeId(linkedPaperId);
+          setSandboxNodeTitle(`Sandbox: ${nodeTitle || 'Reproduction'}`);
+          setIsSandboxOpen(true);
+        }
+        return;
+      } catch (err) {
+        setToast({ message: err?.message || 'Could not auto-generate sandbox.', type: 'error' });
+        return;
+      }
+    }
+
+    setSandboxNodeId('');
     setSandboxPaperNodeId(linkedPaperId || '');
     setSandboxNodeTitle(nodeTitle || '');
     setIsSandboxOpen(true);
-  }, []);
+  }, [workspaceId]);
 
   // Helper to format a DB node into a custom ResearchNode
   const formatNode = useCallback(
@@ -610,10 +719,32 @@ export default function WorkspaceCanvas() {
   }, [isPlayingTimeline, timelineStep, timelineData]);
 
   // React Flow v13 state handlers
-  const onNodesChange = useCallback(
-    (changes) => setNodes((nds) => changes.applyTo(nds)),
-    []
-  );
+  const onNodesChange = useCallback((changes) => {
+    const changeList = Array.isArray(changes)
+      ? changes
+      : typeof changes?.toArray === 'function'
+        ? changes.toArray()
+        : [];
+    const vDimChanges = changeList.filter(
+      (c) => c.type === 'dimensions' && String(c.id || '').startsWith('pending_node_') && c.dimensions
+    );
+    if (vDimChanges.length > 0) {
+      setVirtualMeasured((prev) => {
+        let next = prev;
+        for (const ch of vDimChanges) {
+          const cur = prev[ch.id];
+          if (!cur || cur.width !== ch.dimensions.width || cur.height !== ch.dimensions.height) {
+            if (next === prev) next = { ...prev };
+            next[ch.id] = { width: ch.dimensions.width, height: ch.dimensions.height };
+          }
+        }
+        return next;
+      });
+    }
+    if (typeof changes?.applyTo === 'function') {
+      setNodes((nds) => changes.applyTo(nds));
+    }
+  }, []);
   const onEdgesChange = useCallback(
     (changes) => setEdges((eds) => changes.applyTo(eds)),
     []
@@ -1176,11 +1307,17 @@ export default function WorkspaceCanvas() {
     if (pendingLogId !== null) return;
     setPendingLogId(logId);
     try {
-      await fetch(`${API}/logs/${logId}/decision`, {
+      const res = await fetch(`${API}/logs/${logId}/decision`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
         body: JSON.stringify({ decision, feedback }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setToast({ message: data?.detail || 'Action failed to execute.', type: 'error' });
+        await fetchAgentData();
+        return;
+      }
       setRedirectLogId(null);
       setRedirectFeedback('');
       await refreshGraph(workspaceId);
@@ -1207,12 +1344,44 @@ export default function WorkspaceCanvas() {
       }
       await refreshGraph(workspaceId);
       await fetchAgentData();
+      if (Array.isArray(data.errors) && data.errors.length > 0) {
+        setToast({
+          message: `Applied ${data.approved_count || 0} action(s), ${data.errors.length} failed: ${data.errors[0]?.error || 'Execution error'}`,
+          type: 'error',
+        });
+      } else {
+        setToast({
+          message: `Approved and executed ${data.approved_count || 0} action(s).`,
+          type: 'success',
+        });
+      }
+    } catch {
+      setToast({ message: 'Failed to approve all actions.', type: 'error' });
+    } finally {
+      setPendingLogId(null);
+    }
+  };
+
+  const handleRejectAll = async () => {
+    if (!workspaceId || pendingLogId !== null) return;
+    setPendingLogId('reject_all');
+    try {
+      const res = await fetch(`${API}/workspaces/${workspaceId}/logs/reject-all`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setToast({ message: data?.detail || 'Reject all failed.', type: 'error' });
+        return;
+      }
+      await refreshGraph(workspaceId);
+      await fetchAgentData();
       setToast({
-        message: `Approved and connected ${data.approved_count || 0} action(s).`,
+        message: `Dismissed ${data.rejected_count || 0} pending action(s).`,
         type: 'success',
       });
     } catch {
-      setToast({ message: 'Failed to approve all actions.', type: 'error' });
+      setToast({ message: 'Failed to reject pending actions.', type: 'error' });
     } finally {
       setPendingLogId(null);
     }
@@ -1558,17 +1727,188 @@ export default function WorkspaceCanvas() {
     return new Set((timelineData.nodes || []).slice(0, timelineStep).map((n) => n.id));
   }, [timelineData, timelineStep]);
 
+  const pendingLogsList = useMemo(
+    () =>
+      [...logs]
+        .filter((l) => l.approval_status === 'pending')
+        .sort((a, b) => Number(a.id) - Number(b.id)),
+    [logs]
+  );
+
+  const pendingCanvasGraph = useMemo(() => {
+    const virtualNodes = [];
+    const virtualEdges = [];
+    const nodeLogOverrides = new Map();
+    const refToVirtualId = new Map();
+
+    const maxY = nodes.reduce((acc, n) => Math.max(acc, Number(n.position?.y || 0)), 80);
+    let fallbackIdx = 0;
+
+    pendingLogsList.forEach((log) => {
+      const payload = tryParseJsonObject(log.payload_json) || {};
+      const tool = payload.tool;
+      const args = payload.args || {};
+
+      if (tool === 'create_node') {
+        const vId = `pending_node_${log.id}`;
+        const rawRef = String(args.ref || '').trim().replace(/^\$/, '');
+        if (rawRef) {
+          refToVirtualId.set(rawRef, vId);
+          refToVirtualId.set(`$${rawRef}`, vId);
+        }
+
+        const rawTarget = String(args.connect_to_id || '').trim();
+        const targetKey = rawTarget.replace(/^\$/, '');
+        const resolvedParentId =
+          refToVirtualId.get(rawTarget) ||
+          refToVirtualId.get(targetKey) ||
+          (nodes.some((n) => n.id === rawTarget) ? rawTarget : '');
+
+        let px = 100 + (fallbackIdx % 3) * 340;
+        let py = maxY + 255 + Math.floor(fallbackIdx / 3) * 255;
+        const occupied = [...nodes, ...virtualNodes];
+        const isFreeSpot = (cx, cy) =>
+          cx >= 60 &&
+          cy >= 60 &&
+          !occupied.some(
+            (other) =>
+              Math.abs(Number(other.position?.x || 0) - cx) < 310 &&
+              Math.abs(Number(other.position?.y || 0) - cy) < 235
+          );
+
+        if (resolvedParentId) {
+          const parentReal = nodes.find((n) => n.id === resolvedParentId);
+          const parentVirt = virtualNodes.find((n) => n.id === resolvedParentId);
+          const basePos = parentReal?.position || parentVirt?.position;
+          if (basePos) {
+            const bx = Number(basePos.x);
+            const by = Number(basePos.y);
+            const candidates = [];
+            for (let col = 0; col <= 5; col += 1) {
+              for (let row = -2; row <= 4; row += 1) {
+                if (col === 0 && row === 0) continue;
+                candidates.push([bx + col * 340, by + row * 235]);
+              }
+            }
+            candidates.sort((a, b) => {
+              const score = ([cx, cy]) => {
+                const dist = (cx - bx) ** 2 + (cy - by) ** 2;
+                const leftCornerPenalty = cx < 420 && cy > maxY - 120 ? 500000 : 0;
+                const belowGraphPenalty = cy > maxY + 40 ? 250000 : 0;
+                return dist + leftCornerPenalty + belowGraphPenalty;
+              };
+              return score(a) - score(b);
+            });
+            const free = candidates.find(([cx, cy]) => isFreeSpot(cx, cy));
+            if (free) {
+              [px, py] = free;
+            } else {
+              px = Math.max(80, bx + 340);
+              py = maxY + 245 + fallbackIdx * 245;
+            }
+          }
+        } else if (!isFreeSpot(px, py)) {
+          px = 100 + fallbackIdx * 340;
+          py = maxY + 245;
+        }
+        fallbackIdx += 1;
+
+        virtualNodes.push({
+          id: vId,
+          type: 'research',
+          position: { x: px, y: py },
+          ...(virtualMeasured[vId] ? { measured: virtualMeasured[vId] } : {}),
+          draggable: false,
+          data: {
+            type: String(args.type || 'note').toLowerCase(),
+            title: args.title || formatFriendlyActionTitle(log),
+            url: args.url || '',
+            content: args.content || log.reasoning || '',
+            tags: Array.isArray(args.tags) ? args.tags : [],
+            metadata: JSON.stringify({ pending_log_id: log.id }),
+            isPendingApproval: true,
+            isApprovalBusy: pendingLogId !== null,
+            onApprovePending: () => handleDecision(log.id, 'approved'),
+            onRejectPending: () => handleDecision(log.id, 'rejected'),
+          },
+        });
+
+        if (resolvedParentId) {
+          virtualEdges.push({
+            id: `pending_edge_${log.id}`,
+            source: resolvedParentId,
+            target: vId,
+            label: args.edge_label || 'relates_to',
+            data: { isPendingReview: true, isAiSuggested: true },
+          });
+        }
+      } else if (tool === 'connect_nodes') {
+        const srcRaw = String(args.source_id || '').trim();
+        const tgtRaw = String(args.target_id || '').trim();
+        const srcId = refToVirtualId.get(srcRaw) || refToVirtualId.get(srcRaw.replace(/^\$/, '')) || srcRaw;
+        const tgtId = refToVirtualId.get(tgtRaw) || refToVirtualId.get(tgtRaw.replace(/^\$/, '')) || tgtRaw;
+        if (srcId && tgtId) {
+          virtualEdges.push({
+            id: `pending_edge_conn_${log.id}`,
+            source: srcId,
+            target: tgtId,
+            label: args.label || 'relates_to',
+            data: { isPendingReview: true, isAiSuggested: true },
+          });
+        }
+      } else if (log.node_id) {
+        nodeLogOverrides.set(log.node_id, log);
+      } else if (args.node_id || args.paper_node_id) {
+        const targetId = String(args.node_id || args.paper_node_id).replace(/^\$/, '');
+        const resolvedId = refToVirtualId.get(targetId) || targetId;
+        if (resolvedId) nodeLogOverrides.set(resolvedId, log);
+      }
+    });
+
+    return { virtualNodes, virtualEdges, nodeLogOverrides };
+  }, [pendingLogsList, nodes, pendingLogId, virtualMeasured]);
+
+  const prevVirtualFitRef = useRef(0);
+  useEffect(() => {
+    const vNodes = pendingCanvasGraph.virtualNodes;
+    const count = vNodes.length;
+    const allMeasured = count > 0 && vNodes.every((vn) => vn.measured?.height > 0);
+    if (allMeasured && count > prevVirtualFitRef.current && rfInstance?.fitView) {
+      const id = window.setTimeout(() => {
+        try {
+          rfInstance.fitView({ padding: 0.16, duration: 260 });
+        } catch {
+          // ignore viewport fit failures
+        }
+      }, 60);
+      prevVirtualFitRef.current = count;
+      return () => window.clearTimeout(id);
+    }
+    if (count === 0) {
+      prevVirtualFitRef.current = 0;
+    }
+  }, [pendingCanvasGraph.virtualNodes, rfInstance]);
+
   const displayedNodes = useMemo(() => {
-    return nodes.map((node) => {
+    const base = nodes.map((node) => {
       const groupTitle = node.data?.groupId ? groupTitleMap.get(node.data.groupId) || '' : '';
       const matches = nodeMatchesSearch(node) && nodeMatchesTopic(node);
       const hiddenByTimeline = timelineVisibleIds ? !timelineVisibleIds.has(node.id) : false;
+      const pendingLog = pendingCanvasGraph.nodeLogOverrides.get(node.id);
       return {
         ...node,
         hidden: hiddenByTimeline,
         data: {
           ...node.data,
           groupTitle,
+          ...(pendingLog
+            ? {
+                isPendingApproval: true,
+                isApprovalBusy: pendingLogId !== null,
+                onApprovePending: () => handleDecision(pendingLog.id, 'approved'),
+                onRejectPending: () => handleDecision(pendingLog.id, 'rejected'),
+              }
+            : {}),
         },
         className: normalizedQuery && matches ? 'rg-node-match' : undefined,
         style: {
@@ -1578,32 +1918,36 @@ export default function WorkspaceCanvas() {
         },
       };
     });
-  }, [nodes, groupTitleMap, normalizedQuery, nodeMatchesSearch, nodeMatchesTopic, timelineVisibleIds]);
+    return [...base, ...pendingCanvasGraph.virtualNodes];
+  }, [nodes, pendingCanvasGraph, pendingLogId, groupTitleMap, normalizedQuery, nodeMatchesSearch, nodeMatchesTopic, timelineVisibleIds]);
 
   const displayedEdges = useMemo(() => {
     const isDark = theme === 'dark';
     const selectedId = selectedNode?.id || null;
-    return edges.map((edge) => {
+    return [...edges, ...pendingCanvasGraph.virtualEdges].map((edge) => {
+      const isPendingReview = Boolean(edge.data?.isPendingReview);
       const isAi = Boolean(edge.data?.isAiSuggested);
       const isConnectedToSelected =
         Boolean(selectedId) && (edge.source === selectedId || edge.target === selectedId);
-      const strokeColor = isConnectedToSelected
-        ? isDark
-          ? '#818CF8'
-          : '#4F46E5'
-        : isDark
-          ? '#52525B'
-          : '#A1A1AA';
+      const strokeColor = isPendingReview
+        ? '#15803D'
+        : isConnectedToSelected
+          ? isDark
+            ? '#818CF8'
+            : '#4F46E5'
+          : isDark
+            ? '#52525B'
+            : '#A1A1AA';
       const hiddenByTimeline = timelineVisibleIds
         ? !timelineVisibleIds.has(edge.source) || !timelineVisibleIds.has(edge.target)
         : false;
       const semanticLabel = formatEdgeLabel(edge.label);
       return {
         ...edge,
-        label: semanticLabel,
+        label: isPendingReview ? `Proposed · ${semanticLabel}` : semanticLabel,
         hidden: hiddenByTimeline,
         type: 'smoothstep',
-        animated: isConnectedToSelected,
+        animated: isConnectedToSelected || isPendingReview,
         markerEnd: {
           type: MarkerType.ArrowClosed,
           width: 14,
@@ -1612,18 +1956,20 @@ export default function WorkspaceCanvas() {
         },
         style: {
           stroke: strokeColor,
-          strokeWidth: isConnectedToSelected ? 2 : 1.5,
-          ...(isAi && !isConnectedToSelected ? { strokeDasharray: '4 4' } : {}),
+          strokeWidth: isPendingReview || isConnectedToSelected ? 2 : 1.5,
+          ...(isPendingReview || (isAi && !isConnectedToSelected) ? { strokeDasharray: '5 4' } : {}),
         },
         labelBgStyle: {
-          fill: isDark ? '#121216' : '#FFFFFF',
-          stroke: isConnectedToSelected
-            ? isDark
-              ? '#4F46E5'
-              : '#C7D2FE'
-            : isDark
-              ? '#27272A'
-              : '#E4E4E7',
+          fill: isPendingReview ? (isDark ? '#052E16' : '#F0FDF4') : isDark ? '#121216' : '#FFFFFF',
+          stroke: isPendingReview
+            ? '#15803D'
+            : isConnectedToSelected
+              ? isDark
+                ? '#4F46E5'
+                : '#C7D2FE'
+              : isDark
+                ? '#27272A'
+                : '#E4E4E7',
           strokeWidth: 1,
         },
         labelBgPadding: [7, 3],
@@ -1642,7 +1988,7 @@ export default function WorkspaceCanvas() {
         },
       };
     });
-  }, [edges, theme, timelineVisibleIds, selectedNode]);
+  }, [edges, pendingCanvasGraph, theme, timelineVisibleIds, selectedNode]);
 
   const pendingCount = useMemo(
     () => logs.filter((log) => log.approval_status === 'pending').length,
@@ -1939,7 +2285,18 @@ export default function WorkspaceCanvas() {
             disabled={!workspaceId}
             onClick={() => {
               setOpenTopMenu(null);
-              setIsSandboxOpen(true);
+              if (selectedNode?.data?.type === 'code' || selectedNode?.data?.type === 'experiment') {
+                openSandboxForNode(selectedNode.id, selectedNode.data?.paperNodeId || '', selectedNode.data?.title || '');
+              } else if (selectedNode?.data?.type === 'paper') {
+                openSandboxForNode('', selectedNode.id, selectedNode.data?.title || '');
+              } else {
+                const codeNode = nodes.find((nd) => nd.data?.type === 'code');
+                if (codeNode) {
+                  openSandboxForNode(codeNode.id, codeNode.data?.paperNodeId || '', codeNode.data?.title || '');
+                } else {
+                  openSandboxForNode('', '', '');
+                }
+              }
             }}
             title="Open persistent Python Research Sandbox IDE"
           >
@@ -3244,6 +3601,119 @@ export default function WorkspaceCanvas() {
               });
             })()}
           </div>
+
+          {pendingLogsList.length > 0 && (
+            <div className="rg-pending-tray" aria-label="Pending proposed node changes">
+              <div className="rg-pending-tray-head">
+                <button
+                  type="button"
+                  className="rg-pending-tray-toggle"
+                  onClick={() => setIsPendingTrayExpanded((v) => !v)}
+                >
+                  <span className="rg-pending-tray-dot" aria-hidden="true" />
+                  <span>
+                    {pendingLogsList.length} pending change{pendingLogsList.length > 1 ? 's' : ''}
+                  </span>
+                  {isPendingTrayExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </button>
+                <div className="rg-pending-tray-bulk">
+                  <button
+                    type="button"
+                    className="rg-node-reject-btn"
+                    style={{ height: '24px', padding: '0 8px', fontSize: '11.5px', flex: 'none' }}
+                    disabled={pendingLogId !== null}
+                    onClick={handleRejectAll}
+                  >
+                    <X size={11} strokeWidth={2.2} />
+                    <span>Reject All</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="rg-node-approve-btn"
+                    style={{ height: '24px', padding: '0 8px', fontSize: '11.5px', flex: 'none' }}
+                    disabled={pendingLogId !== null}
+                    onClick={handleApproveAll}
+                  >
+                    <Check size={11} strokeWidth={2.2} />
+                    <span>{pendingLogId === 'all' ? 'Applying...' : 'Accept All'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {isPendingTrayExpanded && (
+                <div className="rg-pending-tray-list">
+                  {pendingLogsList.map((log) => {
+                    const payload = tryParseJsonObject(log.payload_json) || {};
+                    const vTargetId =
+                      payload.tool === 'create_node'
+                        ? `pending_node_${log.id}`
+                        : log.node_id || payload.args?.node_id || '';
+                    const targetNode = vTargetId
+                      ? displayedNodes.find((n) => n.id === vTargetId)
+                      : null;
+                    const busy = pendingLogId !== null;
+                    return (
+                      <div key={log.id} className="rg-pending-tray-item">
+                        <button
+                          type="button"
+                          className="rg-pending-tray-label"
+                          onClick={() => {
+                            if (targetNode) focusNodeOnCanvas(targetNode);
+                          }}
+                          title={targetNode ? 'Focus proposed node on canvas' : formatFriendlyActionTitle(log)}
+                        >
+                          <span className="rg-pending-node-pill" style={{ padding: '1px 5px', fontSize: '10px' }}>
+                            +
+                          </span>
+                          <span className="rg-pending-tray-title">{formatFriendlyActionTitle(log)}</span>
+                        </button>
+                        <div className="rg-pending-tray-btns">
+                          <button
+                            type="button"
+                            className="rg-tray-icon-accept"
+                            disabled={busy}
+                            onClick={() => handleDecision(log.id, 'approved')}
+                            title="Accept and add"
+                            aria-label={`Accept ${formatFriendlyActionTitle(log)}`}
+                          >
+                            <Check size={12} strokeWidth={2.4} />
+                          </button>
+                          <button
+                            type="button"
+                            className="rg-tray-icon-reject"
+                            disabled={busy}
+                            onClick={() => handleDecision(log.id, 'rejected')}
+                            title="Reject"
+                            aria-label={`Reject ${formatFriendlyActionTitle(log)}`}
+                          >
+                            <X size={12} strokeWidth={2.4} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isChatSending && (
+            <div
+              style={{
+                padding: '7px 14px',
+                borderTop: '1px solid var(--border-paper)',
+                background: 'var(--bg-subtle)',
+                fontSize: '12px',
+                color: 'var(--accent-primary)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '7px',
+              }}
+            >
+              <Sparkles size={13} strokeWidth={1.9} />
+              <span>Agent creating nodes, running sandbox code &amp; verifying results...</span>
+            </div>
+          )}
 
           <form
             onSubmit={handleSendChat}

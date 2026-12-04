@@ -29,28 +29,46 @@ def _clean_text(text: str, limit: int = 4000) -> str:
 
 
 async def fetch_arxiv_paper(arxiv_id: str) -> dict:
-    """Fetch paper metadata and abstract from the arXiv Atom API."""
+    """Fetch paper metadata and abstract from arXiv Atom API with Hugging Face fallback."""
     clean_id = arxiv_id.removesuffix(".pdf")
     api_url = f"https://export.arxiv.org/api/query?id_list={quote_plus(clean_id)}"
-    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, follow_redirects=True) as client:
-        res = await client.get(api_url, headers={"User-Agent": USER_AGENT})
-        res.raise_for_status()
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+            res = await client.get(api_url, headers={"User-Agent": USER_AGENT})
+            res.raise_for_status()
 
-    root = ET.fromstring(res.text)
-    ns = {"atom": "http://www.w3.org/2005/Atom"}
-    entry = root.find("atom:entry", ns)
-    if entry is None:
-        raise ValueError(f"No arXiv entry found for ID '{clean_id}'")
+        root = ET.fromstring(res.text)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        entry = root.find("atom:entry", ns)
+        if entry is None:
+            raise ValueError(f"No arXiv entry found for ID '{clean_id}'")
 
-    title = _clean_text(entry.findtext("atom:title", default="", namespaces=ns), 300)
-    summary = _clean_text(entry.findtext("atom:summary", default="", namespaces=ns), 4000)
-    published = (entry.findtext("atom:published", default="", namespaces=ns) or "")[:10]
-    authors = [
-        a.findtext("atom:name", default="", namespaces=ns).strip()
-        for a in entry.findall("atom:author", ns)
-    ]
+        title = _clean_text(entry.findtext("atom:title", default="", namespaces=ns), 300)
+        summary = _clean_text(entry.findtext("atom:summary", default="", namespaces=ns), 4000)
+        published = (entry.findtext("atom:published", default="", namespaces=ns) or "")[:10]
+        authors = [
+            a.findtext("atom:name", default="", namespaces=ns).strip()
+            for a in entry.findall("atom:author", ns)
+        ]
+    except Exception:
+        base_id = clean_id.split("v")[0]
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            hf_res = await client.get(
+                f"https://huggingface.co/api/papers/{quote_plus(base_id)}",
+                headers={"User-Agent": USER_AGENT},
+            )
+            hf_res.raise_for_status()
+            hf_data = hf_res.json()
+        title = _clean_text(hf_data.get("title") or f"arXiv:{clean_id}", 300)
+        summary = _clean_text(hf_data.get("summary") or "", 4000)
+        published = str(hf_data.get("publishedAt") or "")[:10]
+        authors = [
+            str(a.get("name") or "").strip()
+            for a in (hf_data.get("authors") or [])
+            if isinstance(a, dict) and a.get("name")
+        ]
+
     abs_url = f"https://arxiv.org/abs/{clean_id}"
-
     content_parts = []
     if authors:
         content_parts.append(f"Authors: {', '.join(authors[:6])}")
@@ -193,37 +211,76 @@ async def fetch_url(url: str) -> dict:
 
 
 async def search_arxiv(query: str, max_results: int = 5) -> list[dict]:
-    """Search arXiv papers via the official Atom API."""
+    """Search arXiv papers via Atom API with fast timeout and Hugging Face + web fallbacks."""
     api_url = (
         f"https://export.arxiv.org/api/query?"
         f"search_query=all:{quote_plus(query)}&start=0&max_results={max_results}"
     )
-    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, follow_redirects=True) as client:
-        res = await client.get(api_url, headers={"User-Agent": USER_AGENT})
-        res.raise_for_status()
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+            res = await client.get(api_url, headers={"User-Agent": USER_AGENT})
+            res.raise_for_status()
 
-    root = ET.fromstring(res.text)
-    ns = {"atom": "http://www.w3.org/2005/Atom"}
-    results = []
-    for entry in root.findall("atom:entry", ns):
-        url = (entry.findtext("atom:id", default="", namespaces=ns) or "").strip()
-        title = _clean_text(entry.findtext("atom:title", default="", namespaces=ns), 250)
-        summary = _clean_text(entry.findtext("atom:summary", default="", namespaces=ns), 500)
-        published = (entry.findtext("atom:published", default="", namespaces=ns) or "")[:10]
-        authors = [
-            a.findtext("atom:name", default="", namespaces=ns).strip()
-            for a in entry.findall("atom:author", ns)
-        ]
-        results.append(
-            {
-                "title": title,
-                "url": url,
-                "published": published,
-                "authors": authors[:4],
-                "summary": summary,
-            }
-        )
-    return results
+        root = ET.fromstring(res.text)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        results = []
+        for entry in root.findall("atom:entry", ns):
+            url = (entry.findtext("atom:id", default="", namespaces=ns) or "").strip()
+            title = _clean_text(entry.findtext("atom:title", default="", namespaces=ns), 250)
+            summary = _clean_text(entry.findtext("atom:summary", default="", namespaces=ns), 500)
+            published = (entry.findtext("atom:published", default="", namespaces=ns) or "")[:10]
+            authors = [
+                a.findtext("atom:name", default="", namespaces=ns).strip()
+                for a in entry.findall("atom:author", ns)
+            ]
+            results.append(
+                {
+                    "title": title,
+                    "url": url,
+                    "published": published,
+                    "authors": authors[:4],
+                    "summary": summary,
+                }
+            )
+        if results:
+            return results
+    except Exception:
+        pass
+
+    # Fast fallback: Hugging Face Papers API + DuckDuckGo site:arxiv.org
+    fallback_results: list[dict] = []
+    try:
+        hf = await search_huggingface(query, kind="papers", max_results=max_results)
+        for p in hf.get("papers") or []:
+            fallback_results.append(
+                {
+                    "title": p.get("title") or p.get("id") or "Untitled Paper",
+                    "url": p.get("arxiv_url") or p.get("url") or "",
+                    "published": "",
+                    "authors": [],
+                    "summary": p.get("summary") or "",
+                }
+            )
+    except Exception:
+        pass
+
+    if not fallback_results:
+        try:
+            web_hits = await web_search(f"site:arxiv.org {query}", max_results=max_results)
+            for hit in web_hits:
+                fallback_results.append(
+                    {
+                        "title": hit.get("title") or "arXiv Result",
+                        "url": hit.get("url") or "",
+                        "published": "",
+                        "authors": [],
+                        "summary": hit.get("snippet") or "",
+                    }
+                )
+        except Exception:
+            pass
+
+    return fallback_results[:max_results]
 
 
 async def search_github(query: str, max_results: int = 5) -> list[dict]:
