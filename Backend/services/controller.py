@@ -11,6 +11,7 @@ CORE_AGENT_IDS = {
     "agent_clusterer",
     "agent_coder",
     "agent_debugger",
+    "agent_verifier",
     "agent_planner",
 }
 

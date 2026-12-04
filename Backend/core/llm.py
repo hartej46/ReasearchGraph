@@ -1,8 +1,13 @@
+import asyncio
 import json
 import os
 import re
+from pathlib import Path
 
 import httpx
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 OLLAMA_CHAT_URL = os.getenv("OLLAMA_CHAT_URL", "http://localhost:11434/api/chat")
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
@@ -88,87 +93,118 @@ async def call_llm(
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
 
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            if provider == "ollama":
-                raw_base = (cfg.get("base_url") or "").strip().rstrip("/")
-                if raw_base:
-                    if not raw_base.lower().startswith(("http://", "https://")):
-                        raise ValueError(
-                            "Invalid Ollama base URL: must start with 'http://' or 'https://'."
-                        )
-                    ollama_url = f"{raw_base}/api/chat"
-                else:
-                    ollama_url = OLLAMA_CHAT_URL
-                payload = {
-                    "model": model,
-                    "messages": messages,
-                    "stream": False,
-                }
-                if json_mode:
-                    payload["format"] = "json"
-                res = await client.post(ollama_url, json=payload)
-                _raise_for_provider_status(provider, res)
-                data = res.json()
-                return str(data["message"]["content"])
+    transient_statuses = {429, 500, 502, 503, 504}
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                if provider == "ollama":
+                    raw_base = (cfg.get("base_url") or "").strip().rstrip("/")
+                    if raw_base:
+                        if not raw_base.lower().startswith(("http://", "https://")):
+                            raise ValueError(
+                                "Invalid Ollama base URL: must start with 'http://' or 'https://'."
+                            )
+                        ollama_url = f"{raw_base}/api/chat"
+                    else:
+                        ollama_url = OLLAMA_CHAT_URL
+                    payload = {
+                        "model": model,
+                        "messages": messages,
+                        "stream": False,
+                    }
+                    if json_mode:
+                        payload["format"] = "json"
+                    res = await client.post(ollama_url, json=payload)
+                    if res.status_code in transient_statuses and attempt < 2:
+                        await asyncio.sleep(1.2 * (attempt + 1))
+                        continue
+                    _raise_for_provider_status(provider, res)
+                    data = res.json()
+                    return str(data["message"]["content"])
 
-            if provider in OPENAI_COMPAT_URLS:
+                if provider in OPENAI_COMPAT_URLS:
+                    headers = {
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    }
+                    payload = {
+                        "model": model,
+                        "messages": messages,
+                    }
+                    if json_mode:
+                        payload["max_tokens"] = 6000
+                    if json_mode and provider == "openai":
+                        payload["response_format"] = {"type": "json_object"}
+                    res = await client.post(
+                        OPENAI_COMPAT_URLS[provider],
+                        headers=headers,
+                        json=payload,
+                    )
+                    if res.status_code in transient_statuses and attempt < 2:
+                        await asyncio.sleep(1.2 * (attempt + 1))
+                        continue
+                    _raise_for_provider_status(provider, res)
+                    data = res.json()
+                    return str(data["choices"][0]["message"]["content"])
+
+                # Anthropic Messages API
                 headers = {
-                    "Authorization": f"Bearer {api_key}",
+                    "x-api-key": api_key,
+                    "anthropic-version": "2023-06-01",
                     "Content-Type": "application/json",
                 }
                 payload = {
                     "model": model,
-                    "messages": messages,
+                    "max_tokens": 6000 if json_mode else 1024,
+                    "messages": [{"role": "user", "content": prompt}],
                 }
-                if json_mode:
-                    payload["max_tokens"] = 6000
-                if json_mode and provider == "openai":
-                    payload["response_format"] = {"type": "json_object"}
+                if system_prompt:
+                    payload["system"] = system_prompt
                 res = await client.post(
-                    OPENAI_COMPAT_URLS[provider],
+                    "https://api.anthropic.com/v1/messages",
                     headers=headers,
                     json=payload,
                 )
+                if res.status_code in transient_statuses and attempt < 2:
+                    await asyncio.sleep(1.2 * (attempt + 1))
+                    continue
                 _raise_for_provider_status(provider, res)
                 data = res.json()
-                return str(data["choices"][0]["message"]["content"])
+                blocks = data.get("content", [])
+                return "".join(
+                    block.get("text", "")
+                    for block in blocks
+                    if isinstance(block, dict) and block.get("type") == "text"
+                )
+        except httpx.RequestError as exc:
+            last_exc = exc
+            if attempt < 2 and provider != "ollama":
+                await asyncio.sleep(1.2 * (attempt + 1))
+                continue
+            raise ValueError(f"Could not connect to {provider}: {exc}") from exc
 
-            # Anthropic Messages API
-            headers = {
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": model,
-                "max_tokens": 6000 if json_mode else 1024,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-            if system_prompt:
-                payload["system"] = system_prompt
-            res = await client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers=headers,
-                json=payload,
-            )
-            _raise_for_provider_status(provider, res)
-            data = res.json()
-            blocks = data.get("content", [])
-            return "".join(
-                block.get("text", "")
-                for block in blocks
-                if isinstance(block, dict) and block.get("type") == "text"
-            )
-    except httpx.RequestError as exc:
-        raise ValueError(f"Could not connect to {provider}: {exc}") from exc
+    raise ValueError(f"{provider} request failed after retries: {last_exc}")
 
 
 def _parse_json_reply(raw: str) -> dict:
-    cleaned = raw.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise ValueError("LLM returned an empty JSON response.")
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, flags=re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    candidate = cleaned[start : end + 1] if (start != -1 and end > start) else cleaned
+    for attempt in (candidate, re.sub(r",(\s*[}\]])", r"\1", candidate)):
+        try:
+            parsed = json.loads(attempt, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
     return json.loads(cleaned, strict=False)
 
 
