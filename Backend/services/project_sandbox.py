@@ -212,20 +212,31 @@ def _build_sandbox_env(base: Path, scope_id: str) -> dict[str, str]:
     safe_home.mkdir(parents=True, exist_ok=True)
     mpl_dir = safe_home / "mpl"
     mpl_dir.mkdir(parents=True, exist_ok=True)
-    return {
+    env = {
         "PATH": os.getenv("PATH") or "/usr/local/bin:/usr/bin:/bin",
         "HOME": str(safe_home),
         "TMPDIR": str(safe_home),
+        "TEMP": str(safe_home),
+        "TMP": str(safe_home),
         "MPLBACKEND": "Agg",
         "MPLCONFIGDIR": str(mpl_dir),
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUNBUFFERED": "1",
         "SANDBOX_SCOPE_ID": scope_id,
     }
+    if os.name == "nt":
+        for key in ("SYSTEMROOT", "COMSPEC", "WINDIR"):
+            val = os.getenv(key)
+            if val:
+                env[key] = val
+    return env
 
 
 def _make_preexec(timeout_s: int):
     """Apply POSIX session group and soft resource caps inside isolated subprocess."""
+    if os.name == "nt":
+        return None
+
     def _preexec() -> None:
         try:
             os.setsid()

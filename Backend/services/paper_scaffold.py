@@ -452,7 +452,7 @@ async def _verify_and_repair_sandbox(
         }
 
     eff_ws_id = real_workspace_id or workspace_id
-    v_cfg = resolve_verifier_config(verifier_config, llm_config)
+    v_cfg = resolve_verifier_config(primary_config=llm_config, verifier_config=verifier_config)
     max_cap = max(1, min(int(max_repairs or 3), 3))
     dialogue: list[dict] = []
     repaired = False
