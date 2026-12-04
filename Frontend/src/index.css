@@ -1713,7 +1713,7 @@ samp {
   left: 50%;
   bottom: 20px;
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: 90;
   pointer-events: none;
 }
 
@@ -3832,18 +3832,20 @@ samp {
 .rg-sandbox-overlay {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 80;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 16px;
   background-color: var(--modal-backdrop);
   backdrop-filter: blur(2px);
 }
 
 .rg-sandbox-modal {
-  width: min(1040px, calc(100vw - 48px));
-  height: min(680px, calc(100vh - 64px));
+  position: relative;
+  z-index: 1;
+  width: min(1160px, calc(100vw - 32px));
+  height: min(720px, calc(100vh - 48px));
   display: flex;
   flex-direction: column;
   background-color: var(--bg-canvas);
@@ -3856,13 +3858,15 @@ samp {
 }
 
 .rg-sandbox-topbar {
-  height: 48px;
+  position: relative;
+  z-index: 2;
+  min-height: 48px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 0 14px 0 16px;
+  gap: 12px;
+  padding: 6px 14px 6px 16px;
   background-color: var(--bg-surface);
   border-bottom: 1px solid var(--border-paper);
 }
@@ -3870,8 +3874,9 @@ samp {
 .rg-sandbox-topbar-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .rg-sandbox-brand {
@@ -3879,7 +3884,8 @@ samp {
   align-items: center;
   gap: 8px;
   color: var(--text-ink);
-  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .rg-sandbox-title {
@@ -3887,6 +3893,9 @@ samp {
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rg-sandbox-active-file {
@@ -4152,8 +4161,11 @@ samp {
 .rg-sandbox-grid {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr) 320px;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
 }
 
 @media (max-width: 1120px) {
@@ -4163,6 +4175,14 @@ samp {
 }
 
 @media (max-width: 860px) {
+  .rg-sandbox-topbar {
+    flex-wrap: wrap;
+  }
+
+  .rg-sandbox-topbar-actions {
+    flex-wrap: wrap;
+  }
+
   .rg-sandbox-grid {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(420px, 1fr) auto;
@@ -4174,12 +4194,15 @@ samp {
 .rg-sandbox-sidebar {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background-color: var(--bg-surface);
   border-right: 1px solid var(--border-paper);
 }
 
 .rg-sandbox-tabs {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
@@ -4534,6 +4557,7 @@ samp {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background-color: var(--bg-canvas);
 }
 
@@ -4569,6 +4593,7 @@ samp {
 .rg-sandbox-editor-pane {
   flex: 65 1 0%;
   min-height: 0;
+  overflow: hidden;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4633,6 +4658,7 @@ samp {
 .rg-sandbox-terminal-pane {
   flex: 35 1 0%;
   min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background-color: var(--bg-surface);
@@ -4640,12 +4666,13 @@ samp {
 
 .rg-sandbox-terminal-head {
   flex-shrink: 0;
-  height: 38px;
-  padding: 0 14px;
+  min-height: 38px;
+  padding: 6px 14px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
   border-bottom: 1px solid var(--border-paper);
   background-color: var(--bg-subtle);
 }
@@ -4653,6 +4680,8 @@ samp {
 .rg-sandbox-terminal-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 8px;
   color: var(--text-secondary);
 }
@@ -4726,7 +4755,9 @@ samp {
 .rg-sandbox-assistant {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background-color: var(--bg-surface);
   border-left: 1px solid var(--border-paper);
   padding: 14px;
@@ -4734,6 +4765,7 @@ samp {
 }
 
 .rg-sandbox-assistant-head {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -4770,6 +4802,7 @@ samp {
 }
 
 .rg-sandbox-tweak-form {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4783,6 +4816,7 @@ samp {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding-bottom: 4px;
   display: flex;
   flex-direction: column;
 }
@@ -5314,6 +5348,7 @@ samp {
 
 .rg-sandbox-cm-host .cm-editor {
   height: 100%;
+  min-height: 0;
 }
 
 .rg-sandbox-file-row {
@@ -5378,7 +5413,7 @@ samp {
 }
 
 .rg-diff-lines {
-  max-height: 280px;
+  max-height: 220px;
   overflow: auto;
 }
 

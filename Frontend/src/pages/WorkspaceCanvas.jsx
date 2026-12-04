@@ -463,7 +463,11 @@ export default function WorkspaceCanvas() {
       try {
         const res = await fetch(`${API}/workspaces/${workspaceId}/sandbox/autopilot`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
+          headers: {
+            'Content-Type': 'application/json',
+            ...getOptionalAuthHeaders(),
+            ...getLLMHeaders(),
+          },
           body: JSON.stringify({ node_id: linkedPaperId }),
         });
         const autoRes = await res.json().catch(() => ({}));
@@ -1614,8 +1618,8 @@ export default function WorkspaceCanvas() {
   );
 
   const handleLogSandboxResult = useCallback(
-    async ({ file, entryFile, stdout, stderr, exitCode, exit_code, duration_ms }) => {
-      if (!workspaceId) return;
+    async ({ file, entryFile, stdout, stderr, exitCode, exit_code, duration_ms, sandboxNodeId: payloadSandboxNodeId }) => {
+      if (!workspaceId) return false;
       const scriptName = file || entryFile || 'main.py';
       const codeStatus = exitCode ?? exit_code ?? 0;
       const trimmedStdout = (stdout || '').trim().slice(0, 1200);
@@ -1656,19 +1660,35 @@ export default function WorkspaceCanvas() {
           body: JSON.stringify(nodePayload),
         });
         if (!res.ok) throw new Error('Failed to create result node');
+        const created = await res.json().catch(() => null);
+        const sourceSandboxId = payloadSandboxNodeId || sandboxNodeId;
+        if (created?.id && sourceSandboxId) {
+          await fetch(`${API}/edges`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getOptionalAuthHeaders() },
+            body: JSON.stringify({
+              workspace_id: workspaceId,
+              source_id: sourceSandboxId,
+              target_id: created.id,
+              label: 'produced',
+            }),
+          }).catch(() => {});
+        }
         await refreshGraph(workspaceId);
         setToast({
           message: `Logged "${scriptName}" execution result to the graph.`,
           type: 'success',
         });
+        return true;
       } catch {
         setToast({
           message: 'Failed to log sandbox result to the graph.',
           type: 'error',
         });
+        return false;
       }
     },
-    [workspaceId, refreshGraph]
+    [workspaceId, sandboxNodeId, refreshGraph]
   );
 
   const groupTitleMap = useMemo(
@@ -3987,6 +4007,10 @@ export default function WorkspaceCanvas() {
             setSandboxNodeTitle('');
           }}
           onLogResult={handleLogSandboxResult}
+          onSandboxNodeChange={(newId, newTitle) => {
+            if (newId) setSandboxNodeId(newId);
+            if (newTitle) setSandboxNodeTitle(newTitle);
+          }}
           onGraphChanged={async () => {
             await refreshGraph(workspaceId);
             await fetchAgentData();
