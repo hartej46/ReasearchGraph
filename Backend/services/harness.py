@@ -6,15 +6,12 @@ from core.llm import call_llm_json, verify_code_execution
 from core.ws import ws_manager
 from services import project_sandbox
 from services.agents import get_free_position
-<<<<<<< HEAD
-from services.paper_scaffold import META_FILENAME, load_paper_sandbox_meta, run_paper_autopilot
-=======
 from services.paper_scaffold import (
     META_FILENAME,
+    load_paper_sandbox_meta,
     run_paper_autopilot,
     run_verify_and_fix_loop_on_sandbox,
 )
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
 from services.sandbox import run_general_experiment
 from services.tools import (
     fetch_url,
@@ -607,10 +604,7 @@ async def execute_harness_action(
             db,
             llm_config=llm_config,
             verifier_config=verifier_config,
-<<<<<<< HEAD
             goal=str(args.get("goal") or goal or ""),
-=======
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
         )
         code_node_id = auto_res.get("code_node_id")
         if code_node_id:
@@ -904,17 +898,10 @@ CRITICAL AGENT RULES:
    - Include `"parameters"` when relevant so downstream nodes & sandboxes automatically receive `upstream_context.json`.
    - Call `build_sandbox` with `"paper_node_id": "$paper_1"` (or existing paper `node_id`) and `"ref": "sandbox_1"` to automatically create the code node, write the reproduction repository, and run the two-agent Builder <-> Logical Verifier Bot loop until results pass!
 2. When Auto-apply is active (`auto_approve=true` in observations) and you build/edit/run sandbox code:
-<<<<<<< HEAD
-   - Inspect tool outputs! When `run_sandbox_script` (or `build_sandbox`) returns `verifier.passed == false`, do NOT set `done: true`—use `write_sandbox_file` to apply `verifier.fix_instructions` and re-run `run_sandbox_script` until `verifier.passed == true` (or max steps reached).
-   - If `run_sandbox_script` or `build_sandbox` has a non-zero `exit_code` or missing feature, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` to fix the code, and call `run_sandbox_script` again to verify `exit_code == 0` and `verifier.passed == true`.
-   - Never claim you verified or ran code unless a tool observation confirms `exit_code == 0` and `verifier.passed == true`.
-   - Once verified, create/update a connected `result` node (`connect_to_id: "$sandbox_1"` or code node id) with the observed metrics and set `"done": true`.
-=======
-   - Inspect tool outputs! `build_sandbox` and `verify_sandbox_loop` return `verification.verdict` (`PASS` or `FAIL`), `verification.verifier_reasoning`, `verification.checks`, and `verification.dialogue`.
-   - If `verdict == "FAIL"` or `exit_code != 0`, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` / `verify_sandbox_loop` to fix the code, and verify `verdict == "PASS"` and `exit_code == 0`.
-   - Never claim results are faithfully reproduced unless tool observations confirm `exit_code == 0` AND Logical Verifier `verdict == "PASS"`.
-   - Once verified, report the verified metrics and the Logical Verifier Bot's check summary, then set `"done": true`.
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
+   - Inspect tool outputs! `build_sandbox` and `verify_sandbox_loop` return `verification.verdict` (`PASS` or `FAIL`), `verification.verifier_reasoning`, `verification.checks`, `verification.dialogue`, and `verification.passed` (`run_sandbox_script` returns `verifier.passed` / `verifier.fix_instructions`).
+   - If `verdict == "FAIL"`, `verifier.passed == false`, or `exit_code != 0`, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` / `verify_sandbox_loop` (or `run_sandbox_script`) to apply fixes, and re-verify until `verdict == "PASS"` (or `verifier.passed == true`) and `exit_code == 0`.
+   - Never claim results are faithfully reproduced or verified unless tool observations confirm `exit_code == 0` AND Logical Verifier `verdict == "PASS"` (or `verifier.passed == true`).
+   - Once verified, create/update a connected `result` node if needed, report the verified metrics and the Logical Verifier Bot's check summary, then set `"done": true`.
 3. Never invent fake existing node IDs; for nodes created in the same batch or earlier steps, reference them using `"$<ref>"`."""
 
     max_steps = 8 if auto_approve else 5

@@ -189,21 +189,14 @@ async def call_llm(
 
 def _parse_json_reply(raw: str) -> dict:
     cleaned = (raw or "").strip()
-<<<<<<< HEAD
-=======
     if not cleaned:
         raise ValueError("LLM returned an empty JSON response.")
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
     cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, flags=re.IGNORECASE)
     if fence_match:
         cleaned = fence_match.group(1).strip()
     start = cleaned.find("{")
     end = cleaned.rfind("}")
-<<<<<<< HEAD
-    if start != -1 and end > start:
-        cleaned = cleaned[start : end + 1]
-=======
     candidate = cleaned[start : end + 1] if (start != -1 and end > start) else cleaned
     for attempt in (candidate, re.sub(r",(\s*[}\]])", r"\1", candidate)):
         try:
@@ -212,8 +205,7 @@ def _parse_json_reply(raw: str) -> dict:
                 return parsed
         except json.JSONDecodeError:
             continue
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
-    return json.loads(cleaned, strict=False)
+    return json.loads(candidate, strict=False)
 
 
 async def call_llm_json(

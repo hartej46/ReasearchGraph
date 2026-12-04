@@ -8,10 +8,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from controllers.agent_controller import extract_llm_config, extract_verifier_config
-<<<<<<< HEAD
-=======
 from controllers.auth_controller import get_optional_user
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
 from core.db import get_db
 from core.llm import call_llm
 from services import project_sandbox
@@ -157,10 +154,7 @@ async def scaffold_sandbox(
     body: ScaffoldRequest,
     llm_config: dict = Depends(extract_llm_config),
     verifier_config: dict | None = Depends(extract_verifier_config),
-<<<<<<< HEAD
-=======
     current_user: dict | None = Depends(get_optional_user),
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
     db=Depends(get_db),
 ):
     require_sandbox_access(workspace_id, current_user, db, write=True)
@@ -204,10 +198,7 @@ async def scaffold_sandbox(
             auto_verify=body.auto_verify,
             sandbox_id=scope,
             verifier_config=verifier_config,
-<<<<<<< HEAD
-=======
             sandbox_node_id=body.sandbox_node_id,
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -231,10 +222,7 @@ async def paper_autopilot_endpoint(
     body: AutopilotRequest,
     llm_config: dict = Depends(extract_llm_config),
     verifier_config: dict | None = Depends(extract_verifier_config),
-<<<<<<< HEAD
-=======
     current_user: dict | None = Depends(get_optional_user),
->>>>>>> 9983f44bac8ffb1742c49fabd4f94ff86219c8d8
     db=Depends(get_db),
 ):
     require_sandbox_access(workspace_id, current_user, db, write=True)
