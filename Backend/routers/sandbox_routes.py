@@ -3,7 +3,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from controllers.agent_controller import extract_llm_config
+from controllers.agent_controller import extract_llm_config, extract_verifier_config
 from core.db import get_db
 from core.llm import call_llm
 from services import project_sandbox
@@ -58,6 +58,7 @@ async def scaffold_sandbox(
     workspace_id: str,
     body: ScaffoldRequest,
     llm_config: dict = Depends(extract_llm_config),
+    verifier_config: dict | None = Depends(extract_verifier_config),
     db=Depends(get_db),
 ):
     paper_title = (body.paper_title or "").strip()
@@ -97,6 +98,7 @@ async def scaffold_sandbox(
             db=db,
             auto_verify=body.auto_verify,
             sandbox_id=scope,
+            verifier_config=verifier_config,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -119,6 +121,7 @@ async def paper_autopilot_endpoint(
     workspace_id: str,
     body: AutopilotRequest,
     llm_config: dict = Depends(extract_llm_config),
+    verifier_config: dict | None = Depends(extract_verifier_config),
     db=Depends(get_db),
 ):
     try:
@@ -127,6 +130,7 @@ async def paper_autopilot_endpoint(
             paper_node_id=body.node_id,
             db=db,
             llm_config=llm_config,
+            verifier_config=verifier_config,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

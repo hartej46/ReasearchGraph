@@ -5,7 +5,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from core.llm import call_llm_json
+from core.llm import call_llm_json, verify_code_execution
 from core.ws import ws_manager
 from services.agents import get_free_position
 
@@ -226,22 +226,112 @@ Requirements:
     )
     repo_url = repo_node["url"] if repo_node else ""
 
-    proc, sandbox_meta = _run_in_sandbox(script, repo_url=repo_url)
+    max_iterations = 3
+    current_script = script
     fix_node_id = None
+    first_failure_sig = ""
+    last_diagnosis = "Patched runtime or verifier issues in isolated sandbox."
+    iterations_run = 0
+    proc = None
+    sandbox_meta = {"mode": "isolated_tmp", "venv": False, "repo_cloned": False, "deps_installed": False}
+    verdict = {"passed": False, "summary": "", "issues": [], "fix_instructions": ""}
 
-    if proc.returncode != 0:
-        err_sig = (proc.stderr or "Sandbox execution failed").strip()[-500:]
-        with db.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO research_memory (workspace_id, experiment_node_id, agent_id, outcome, error_signature, resolution)
-                VALUES (%s, %s, 'agent_coder', 'failure', %s, '')
-                """,
-                (workspace_id, exp_id, err_sig),
+    for iteration in range(1, max_iterations + 1):
+        iterations_run = iteration
+        proc, sandbox_meta = _run_in_sandbox(current_script, repo_url=repo_url)
+
+        await ws_manager.broadcast(
+            workspace_id,
+            {
+                "event": "cursor_move",
+                "agent_id": "agent_debugger",
+                "agent_name": "Verifier Agent",
+                "x": exp_x,
+                "y": exp_y,
+                "label": f"Iteration {iteration}/{max_iterations}: Verifying...",
+            },
+        )
+
+        verdict = await verify_code_execution(
+            goal=goal or exp_title,
+            files_or_code={"experiment.py": current_script},
+            run_result={
+                "entry_file": "experiment.py",
+                "exit_code": proc.returncode,
+                "stdout": proc.stdout or "",
+                "stderr": proc.stderr or "",
+            },
+            verifier_config=verifier_config,
+            primary_config=llm_config,
+        )
+
+        if verdict["passed"]:
+            await ws_manager.broadcast(
+                workspace_id,
+                {
+                    "event": "cursor_move",
+                    "agent_id": "agent_debugger",
+                    "agent_name": "Verifier Agent",
+                    "x": exp_x,
+                    "y": exp_y,
+                    "label": f"Iteration {iteration}/{max_iterations}: Passed",
+                },
             )
-            cur.execute("UPDATE agents SET status = 'working' WHERE id = 'agent_debugger'")
-        db.commit()
+            if first_failure_sig:
+                fix_node_id = uuid.uuid4().hex
+                fix_x, fix_y = await get_free_position(workspace_id, exp_x + 280, exp_y, db)
+                with db.cursor() as cur:
+                    cur.execute(
+                        "UPDATE nodes SET content = %s WHERE id = %s AND workspace_id = %s",
+                        (current_script, exp_id, workspace_id),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO nodes (id, workspace_id, type, title, content, pos_x, pos_y)
+                        VALUES (%s, %s, 'error_fix', %s, %s, %s, %s)
+                        """,
+                        (fix_node_id, workspace_id, "Debugger Auto-Fix", last_diagnosis, fix_x, fix_y),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO edges (id, workspace_id, source_id, target_id, label, is_ai_suggested, status)
+                        VALUES (%s, %s, %s, %s, 'fixed_by', TRUE, 'accepted')
+                        """,
+                        (uuid.uuid4().hex, workspace_id, exp_id, fix_node_id),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO research_memory (workspace_id, experiment_node_id, agent_id, outcome, error_signature, resolution)
+                        VALUES (%s, %s, 'agent_debugger', 'fix', %s, %s)
+                        """,
+                        (workspace_id, exp_id, first_failure_sig[:200], last_diagnosis),
+                    )
+                    cur.execute(
+                        "UPDATE agents SET status = 'idle', tasks_completed = tasks_completed + 1, rating_score = rating_score + 0.2 WHERE id = 'agent_debugger'"
+                    )
+                db.commit()
+            break
 
+        err_sig = (
+            (proc.stderr or "").strip()
+            or "; ".join(verdict.get("issues") or [])
+            or verdict.get("summary")
+            or f"Verification failed (exit {proc.returncode})"
+        )[-500:]
+        if not first_failure_sig:
+            first_failure_sig = err_sig
+            with db.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO research_memory (workspace_id, experiment_node_id, agent_id, outcome, error_signature, resolution)
+                    VALUES (%s, %s, 'agent_coder', 'failure', %s, '')
+                    """,
+                    (workspace_id, exp_id, err_sig),
+                )
+                cur.execute("UPDATE agents SET status = 'working' WHERE id = 'agent_debugger'")
+            db.commit()
+
+        will_rewrite = iteration < max_iterations
         await ws_manager.broadcast(
             workspace_id,
             {
@@ -250,17 +340,30 @@ Requirements:
                 "agent_name": "Debugger Agent",
                 "x": exp_x,
                 "y": exp_y,
-                "label": "Fixing sandbox error",
+                "label": f"Iteration {iteration}/{max_iterations}: {'Failed (re-writing)' if will_rewrite else 'Failed'}",
             },
         )
+        if not will_rewrite:
+            break
 
-        # Ask Debugger Agent to repair script using stderr + memory
-        fix_prompt = f"""Fix this failing Python experiment script.
+        fix_prompt = f"""Rewrite this Python experiment script so it passes execution AND code verification (Iteration {iteration}/{max_iterations}).
+Goal: "{goal or exp_title}"
+
+Verifier Verdict: {verdict.get('summary')}
+Verifier Issues:
+{json.dumps(verdict.get('issues') or [], indent=2)}
+
+Fix Instructions:
+{verdict.get('fix_instructions') or err_sig}
+
+Exit Code: {proc.returncode}
 Error stderr:
-{err_sig}
+{(proc.stderr or '')[-1500:]}
+Stdout:
+{(proc.stdout or '')[-800:]}
 
-Original script:
-{script}
+Current script:
+{current_script}
 
 Past fixes in research memory:
 {json.dumps(memory_summary, indent=2)}
@@ -268,67 +371,60 @@ Past fixes in research memory:
 Return ONLY valid JSON:
 {{
   "diagnosis": "Short 1-sentence cause and fix",
-  "fixed_script": "complete working python script using numpy/sklearn/stdlib printing one JSON line"
+  "fixed_script": "complete working python script using numpy/sklearn/stdlib printing one JSON line with real computed metrics (no stubs/placeholders)"
 }}"""
-        fixed_script = script
-        diagnosis = "Patched runtime error in isolated sandbox."
         try:
-            fix_res = await call_llm_json(fix_prompt, config=llm_config, timeout=45.0)
-            fixed_script = str(fix_res.get("fixed_script") or "").strip() or fixed_script
-            diagnosis = str(fix_res.get("diagnosis") or diagnosis)
+            fix_res = await call_llm_json(fix_prompt, config=llm_config, timeout=60.0)
+            candidate_script = str(fix_res.get("fixed_script") or "").strip()
+            if not candidate_script:
+                break
+            current_script = candidate_script
+            last_diagnosis = str(fix_res.get("diagnosis") or last_diagnosis)
         except Exception:
-            fixed_script = (
-                "import json\n"
-                "from sklearn.datasets import make_classification\n"
-                "from sklearn.linear_model import LogisticRegression\n"
-                "from sklearn.metrics import accuracy_score\n"
-                "X, y = make_classification(n_samples=300, random_state=42)\n"
-                "clf = LogisticRegression(max_iter=300).fit(X[:200], y[:200])\n"
-                "print(json.dumps({'fallback_accuracy': round(accuracy_score(y[200:], clf.predict(X[200:])), 4)}))\n"
-            )
+            break
 
-        proc, sandbox_meta = _run_in_sandbox(fixed_script, repo_url=repo_url)
-        fix_node_id = uuid.uuid4().hex
-        fix_x, fix_y = await get_free_position(workspace_id, exp_x + 280, exp_y, db)
+    if not verdict.get("passed") and first_failure_sig:
         with db.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO nodes (id, workspace_id, type, title, content, pos_x, pos_y)
-                VALUES (%s, %s, 'error_fix', %s, %s, %s, %s)
-                """,
-                (fix_node_id, workspace_id, "Debugger Auto-Fix", diagnosis, fix_x, fix_y),
-            )
-            cur.execute(
-                """
-                INSERT INTO edges (id, workspace_id, source_id, target_id, label, is_ai_suggested, status)
-                VALUES (%s, %s, %s, %s, 'fixed_by', TRUE, 'accepted')
-                """,
-                (uuid.uuid4().hex, workspace_id, exp_id, fix_node_id),
-            )
-            cur.execute(
-                """
-                INSERT INTO research_memory (workspace_id, experiment_node_id, agent_id, outcome, error_signature, resolution)
-                VALUES (%s, %s, 'agent_debugger', 'fix', %s, %s)
-                """,
-                (workspace_id, exp_id, err_sig[:200], diagnosis),
-            )
-            cur.execute(
-                "UPDATE agents SET status = 'idle', tasks_completed = tasks_completed + 1, rating_score = rating_score + 0.2 WHERE id = 'agent_debugger'"
-            )
+            cur.execute("UPDATE agents SET status = 'idle' WHERE id = 'agent_debugger'")
         db.commit()
 
-    stdout_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-    last_line = stdout_lines[-1] if stdout_lines else json.dumps({"status": "completed", "returncode": proc.returncode})
+    stdout_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()] if proc else []
+    last_line = (
+        stdout_lines[-1]
+        if stdout_lines
+        else json.dumps(
+            {
+                "status": "completed" if verdict.get("passed") else "failed",
+                "returncode": proc.returncode if proc else -1,
+                "verifier": verdict.get("summary") or "",
+            }
+        )
+    )
 
     res_id = uuid.uuid4().hex
     res_x, res_y = await get_free_position(workspace_id, exp_x, exp_y + 180, db)
+    outcome = "success" if verdict.get("passed") else "failure"
     with db.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO nodes (id, workspace_id, type, title, content, pos_x, pos_y)
-            VALUES (%s, %s, 'result', %s, %s, %s, %s)
+            INSERT INTO nodes (id, workspace_id, type, title, content, metadata_json, pos_x, pos_y)
+            VALUES (%s, %s, 'result', %s, %s, %s, %s, %s)
             """,
-            (res_id, workspace_id, f"Result: {exp_title[:36]}", last_line, res_x, res_y),
+            (
+                res_id,
+                workspace_id,
+                f"Result: {exp_title[:36]}" if verdict.get("passed") else f"Needs Review: {exp_title[:30]}",
+                last_line,
+                json.dumps(
+                    {
+                        "passed": bool(verdict.get("passed")),
+                        "verifier_summary": verdict.get("summary") or "",
+                        "iterations": iterations_run,
+                    }
+                ),
+                res_x,
+                res_y,
+            ),
         )
         cur.execute(
             """
@@ -339,10 +435,16 @@ Return ONLY valid JSON:
         )
         cur.execute(
             """
-            INSERT INTO research_memory (workspace_id, experiment_node_id, agent_id, outcome, resolution)
-            VALUES (%s, %s, 'agent_coder', 'success', %s)
+            INSERT INTO research_memory (workspace_id, experiment_node_id, agent_id, outcome, error_signature, resolution)
+            VALUES (%s, %s, 'agent_coder', %s, %s, %s)
             """,
-            (workspace_id, exp_id, last_line[:400]),
+            (
+                workspace_id,
+                exp_id,
+                outcome,
+                "" if verdict.get("passed") else first_failure_sig[:200],
+                last_line[:400] if verdict.get("passed") else (verdict.get("summary") or "")[:400],
+            ),
         )
         cur.execute(
             """
@@ -353,7 +455,7 @@ Return ONLY valid JSON:
                 workspace_id,
                 res_id,
                 f"[SANDBOX RUN] {exp_title}",
-                f"{reasoning} (Consulted {len(memory)} research_memory record(s)).",
+                f"{reasoning} Verified in {iterations_run} iteration(s): {verdict.get('summary')} (Consulted {len(memory)} research_memory record(s)).",
             ),
         )
         cur.execute(
@@ -371,13 +473,19 @@ Return ONLY valid JSON:
     )
 
     return {
-        "status": "completed",
+        "status": "completed" if verdict.get("passed") else "needs_review",
         "experiment_node_id": exp_id,
         "result_node_id": res_id,
         "fix_node_id": fix_node_id,
         "output": last_line,
         "memory_consulted": len(memory),
         "sandbox": sandbox_meta,
+        "verification": {
+            "passed": bool(verdict.get("passed")),
+            "summary": verdict.get("summary") or "",
+            "issues": verdict.get("issues") or [],
+            "iterations": iterations_run,
+        },
     }
 
 

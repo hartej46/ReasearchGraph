@@ -165,10 +165,15 @@ async def call_llm(
 
 
 def _parse_json_reply(raw: str) -> dict:
-    cleaned = raw.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
+    cleaned = (raw or "").strip()
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, flags=re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
     return json.loads(cleaned, strict=False)
 
 
@@ -254,3 +259,138 @@ async def call_verifier_json(
         json_mode=True,
     )
     return _parse_json_reply(raw)
+
+
+def _format_files_for_verifier(files_or_code: dict | list | str) -> str:
+    if isinstance(files_or_code, str):
+        return f"=== script.py ===\n{files_or_code[:6000]}"
+    if isinstance(files_or_code, dict):
+        parts = []
+        for path, content in list(files_or_code.items())[:8]:
+            parts.append(f"=== {path} ===\n{str(content)[:3500]}")
+        return "\n\n".join(parts)[:10000]
+    if isinstance(files_or_code, list):
+        parts = []
+        for item in files_or_code[:8]:
+            if isinstance(item, dict) and item.get("path"):
+                parts.append(f"=== {item['path']} ===\n{str(item.get('content') or '')[:3500]}")
+        return "\n\n".join(parts)[:10000]
+    return str(files_or_code or "")[:6000]
+
+
+async def verify_code_execution(
+    goal: str,
+    files_or_code: dict | list | str,
+    run_result: dict | None,
+    verifier_config: dict | None = None,
+    primary_config: dict | None = None,
+    *,
+    timeout: float = 45.0,
+) -> dict:
+    """Verify code execution, correctness, and anti-stub compliance using call_verifier()."""
+    res = run_result or {}
+    raw_exit = res.get("exit_code")
+    exit_code = int(raw_exit) if isinstance(raw_exit, (int, float)) else -1
+    stdout = str(res.get("stdout") or "").strip()
+    stderr = str(res.get("stderr") or "").strip()
+    entry_file = str(res.get("entry_file") or "main.py").strip()
+
+    code_block = _format_files_for_verifier(files_or_code)
+    verifier_system = (
+        "You are a strict ML code verification reviewer. Inspect the goal, source code, "
+        "exit code, stdout, and stderr, then return ONLY strict JSON."
+    )
+    verifier_prompt = f"""Evaluate whether this experiment/code execution genuinely succeeded and faithfully implements the requested goal.
+
+Goal / Paper / Experiment Objective:
+{(goal or "Run the research experiment cleanly on CPU and compute real metrics.").strip()[:1200]}
+
+Entry File Executed: {entry_file}
+Exit Code: {exit_code}
+
+STDOUT (last 2000 chars):
+{stdout[-2000:] or "(empty)"}
+
+STDERR (last 2000 chars):
+{stderr[-2000:] or "(empty)"}
+
+Source Code / Files:
+{code_block or "(none)"}
+
+STRICT REJECTION RULES — set "passed": false if ANY apply:
+1. Non-zero exit code ({exit_code} != 0) or unhandled traceback/exception in stderr/stdout.
+2. Placeholder or stubbed implementation (`pass`, `TODO`, `NotImplementedError`, hardcoded fake metrics, or dummy print statements that do not actually compute results from data/algorithms).
+3. Code or output fails to address the requested paper mechanism or experiment goal.
+
+Return ONLY strict JSON matching this exact schema:
+{{
+  "passed": true,
+  "summary": "1-sentence verdict",
+  "issues": ["specific bug, traceback, stub, or missing requirement"],
+  "fix_instructions": "concrete file-level instructions for the coder agent to fix (empty string if passed)"
+}}"""
+
+    try:
+        parsed = await call_verifier_json(
+            verifier_prompt,
+            system_prompt=verifier_system,
+            config=primary_config,
+            verifier_config=verifier_config,
+            timeout=timeout,
+        )
+        if not isinstance(parsed, dict):
+            raise ValueError("Verifier did not return a JSON object")
+
+        llm_passed = bool(parsed.get("passed"))
+        passed = llm_passed and (exit_code == 0)
+
+        raw_issues = parsed.get("issues")
+        issues = (
+            [str(item).strip() for item in raw_issues if str(item).strip()][:6]
+            if isinstance(raw_issues, list)
+            else []
+        )
+        if exit_code != 0 and not issues:
+            err_tail = (stderr or stdout or f"Process exited with code {exit_code}").splitlines()[-1][:240]
+            issues.append(f"Non-zero exit code {exit_code}: {err_tail}")
+
+        summary = str(parsed.get("summary") or "").strip()
+        if not summary:
+            summary = (
+                "Execution verified and matches goal."
+                if passed
+                else (issues[0] if issues else f"Verification failed (exit code {exit_code}).")
+            )
+
+        fix_instructions = "" if passed else str(parsed.get("fix_instructions") or "").strip()
+        if not passed and not fix_instructions:
+            fix_instructions = (
+                "Resolve the listed issues in the target file(s): " + "; ".join(issues)
+                if issues
+                else f"Fix the runtime error in {entry_file} so exit_code == 0 and real computed output is printed."
+            )
+
+        return {
+            "passed": passed,
+            "summary": summary,
+            "issues": [] if passed else issues,
+            "fix_instructions": fix_instructions,
+        }
+    except Exception:
+        passed = exit_code == 0
+        err_tail = (stderr or stdout).strip()[-800:]
+        issues = [] if passed else [err_tail or f"Execution failed with exit code {exit_code}."]
+        return {
+            "passed": passed,
+            "summary": (
+                "Execution succeeded with exit code 0 (verifier fallback)."
+                if passed
+                else f"Execution failed with exit code {exit_code} (verifier fallback)."
+            ),
+            "issues": issues,
+            "fix_instructions": (
+                ""
+                if passed
+                else f"Fix the error in {entry_file} shown below and re-run:\n{err_tail or f'Exit code {exit_code}'}"
+            ),
+        }

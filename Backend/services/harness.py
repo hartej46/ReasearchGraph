@@ -1,11 +1,11 @@
 import json
 import uuid
 
-from core.llm import call_llm_json
+from core.llm import call_llm_json, verify_code_execution
 from core.ws import ws_manager
 from services import project_sandbox
 from services.agents import get_free_position
-from services.paper_scaffold import META_FILENAME, run_paper_autopilot
+from services.paper_scaffold import META_FILENAME, load_paper_sandbox_meta, run_paper_autopilot
 from services.sandbox import run_general_experiment
 from services.tools import (
     fetch_url,
@@ -271,6 +271,7 @@ async def execute_harness_action(
     llm_config: dict | None = None,
     verifier_config: dict | None = None,
     ref_map: dict[str, str] | None = None,
+    goal: str = "",
 ) -> dict:
     """Execute a validated JSON canvas or sandbox mutation action against PostgreSQL."""
     tool = payload.get("tool")
@@ -545,6 +546,8 @@ async def execute_harness_action(
             paper_node_id,
             db,
             llm_config=llm_config,
+            verifier_config=verifier_config,
+            goal=str(args.get("goal") or goal or ""),
         )
         code_node_id = auto_res.get("code_node_id")
         if code_node_id:
@@ -556,13 +559,21 @@ async def execute_harness_action(
                 _sync_upstream_context_file(workspace_id, code_node_id, db)
             except Exception:
                 pass
+        ver = (auto_res.get("scaffold") or {}).get("verification") or {}
+        verifier_block = {
+            "passed": bool(ver.get("passed", ver.get("exit_code") == 0)),
+            "summary": str(ver.get("summary") or ""),
+            "issues": list(ver.get("issues") or []),
+            "fix_instructions": str(ver.get("fix_instructions") or ""),
+        }
         return {
             "tool": tool,
             "node_id": code_node_id,
             "code_node_id": code_node_id,
             "result_node_id": auto_res.get("result_node_id"),
             "queued_suggestions": auto_res.get("queued_suggestions", 0),
-            "verification": (auto_res.get("scaffold") or {}).get("verification"),
+            "verification": ver or None,
+            "verifier": verifier_block,
             "files": (auto_res.get("scaffold") or {}).get("files"),
         }
 
@@ -595,6 +606,39 @@ async def execute_harness_action(
         entry_file = str(args.get("entry_file") or "main.py").strip() or "main.py"
         scope_id = _sync_upstream_context_file(workspace_id, sandbox_node_id, db)
         run_res = project_sandbox.run_script(scope_id, entry_file=entry_file, timeout=30)
+
+        code_files: dict[str, str] = {}
+        for fname in project_sandbox.list_files(scope_id):
+            if fname in (META_FILENAME, "upstream_context.json"):
+                continue
+            try:
+                code_files[fname] = project_sandbox.read_file(scope_id, fname)[:4000]
+            except Exception:
+                continue
+
+        meta_info = load_paper_sandbox_meta(scope_id) or {}
+        meta_goal = " — ".join(
+            part for part in (meta_info.get("paper_title"), meta_info.get("summary")) if part
+        )
+        verify_goal = (
+            str(args.get("goal") or "").strip()
+            or goal.strip()
+            or meta_goal
+            or f"Run {entry_file} cleanly on CPU without placeholders/stubs and print computed metrics."
+        )
+        verdict = await verify_code_execution(
+            goal=verify_goal,
+            files_or_code=code_files,
+            run_result={
+                "entry_file": entry_file,
+                "exit_code": run_res.get("exit_code"),
+                "stdout": run_res.get("stdout") or "",
+                "stderr": run_res.get("stderr") or "",
+            },
+            verifier_config=verifier_config,
+            primary_config=llm_config,
+        )
+
         if sandbox_node_id:
             with db.cursor() as cur:
                 cur.execute(
@@ -605,6 +649,8 @@ async def execute_harness_action(
                 if row is not None:
                     meta = _safe_json_loads(row.get("metadata_json"), {})
                     meta["exit_code"] = run_res.get("exit_code")
+                    meta["verified"] = verdict["passed"]
+                    meta["verifier_summary"] = verdict["summary"]
                     meta["last_stdout"] = (run_res.get("stdout") or "")[-1000:]
                     meta["last_stderr"] = (run_res.get("stderr") or "")[-800:]
                     cur.execute(
@@ -620,6 +666,7 @@ async def execute_harness_action(
             "duration_ms": run_res.get("duration_ms"),
             "stdout": (run_res.get("stdout") or "")[-2500:],
             "stderr": (run_res.get("stderr") or "")[-1500:],
+            "verifier": verdict,
         }
 
     raise ValueError(f"Unhandled tool: {tool}")
@@ -760,8 +807,9 @@ CRITICAL AGENT RULES:
    - Include `"parameters"` when relevant so downstream nodes & sandboxes automatically receive `upstream_context.json`.
    - Call `build_sandbox` with `"paper_node_id": "$paper_1"` (or existing paper `node_id`) and `"ref": "sandbox_1"` to generate a runnable multi-file reproduction project.
 2. When Auto-apply is active (`auto_approve=true` in observations) and you build/edit/run sandbox code:
-   - Inspect tool outputs! If `run_sandbox_script` or `build_sandbox` has a non-zero `exit_code` or missing feature, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` to fix the code, and call `run_sandbox_script` again to verify `exit_code == 0`.
-   - Never claim you verified or ran code unless a tool observation confirms `exit_code == 0`.
+   - Inspect tool outputs! When `run_sandbox_script` (or `build_sandbox`) returns `verifier.passed == false`, do NOT set `done: true`—use `write_sandbox_file` to apply `verifier.fix_instructions` and re-run `run_sandbox_script` until `verifier.passed == true` (or max steps reached).
+   - If `run_sandbox_script` or `build_sandbox` has a non-zero `exit_code` or missing feature, set `"done": false`, use `read_sandbox_file` / `write_sandbox_file` to fix the code, and call `run_sandbox_script` again to verify `exit_code == 0` and `verifier.passed == true`.
+   - Never claim you verified or ran code unless a tool observation confirms `exit_code == 0` and `verifier.passed == true`.
    - Once verified, create/update a connected `result` node (`connect_to_id: "$sandbox_1"` or code node id) with the observed metrics and set `"done": true`.
 3. Never invent fake existing node IDs; for nodes created in the same batch or earlier steps, reference them using `"$<ref>"`."""
 
@@ -861,6 +909,7 @@ CRITICAL AGENT RULES:
                             llm_config=llm_config,
                             verifier_config=verifier_config,
                             ref_map=ref_map,
+                            goal=cleaned_goal,
                         )
                     except Exception as act_exc:
                         res = {"tool": tool_name, "error": str(act_exc)}

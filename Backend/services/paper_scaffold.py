@@ -3,7 +3,7 @@ import json
 import re
 import uuid
 
-from core.llm import call_llm
+from core.llm import call_llm, verify_code_execution
 from core.ws import ws_manager
 from services import project_sandbox
 from services.agents import get_free_position
@@ -172,43 +172,163 @@ async def _gather_internet_context(
     }
 
 
+def _read_sandbox_code_map(sandbox_scope: str) -> dict[str, str]:
+    current_files: dict[str, str] = {}
+    for fname in project_sandbox.list_files(sandbox_scope):
+        if fname in (META_FILENAME, "upstream_context.json"):
+            continue
+        try:
+            current_files[fname] = project_sandbox.read_file(sandbox_scope, fname)[:4000]
+        except Exception:
+            continue
+    return current_files
+
+
+async def _emit_verify_status(
+    *,
+    workspace_id: str | None,
+    db,
+    label: str,
+    log_action: str | None = None,
+    log_reasoning: str = "",
+) -> None:
+    if workspace_id:
+        await ws_manager.broadcast(
+            workspace_id,
+            {
+                "event": "cursor_move",
+                "agent_id": "agent_debugger",
+                "agent_name": "Verifier Agent",
+                "x": 260.0,
+                "y": 200.0,
+                "label": label,
+            },
+        )
+    if db is not None and workspace_id and log_action:
+        try:
+            with db.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO agent_logs (workspace_id, agent_id, action, reasoning, approval_status)
+                    VALUES (%s, 'agent_debugger', %s, %s, 'auto')
+                    """,
+                    (workspace_id, log_action[:200], log_reasoning[:1000]),
+                )
+            db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        await ws_manager.broadcast(
+            workspace_id,
+            {"event": "graph_updated", "workspace_id": workspace_id, "agent_id": "agent_debugger"},
+        )
+
+
 async def _verify_and_repair_sandbox(
-    workspace_id: str,
+    sandbox_scope: str,
     paper_title: str,
     files: list[dict],
     memory_summary: list[dict],
     llm_config: dict | None,
-    max_repairs: int = 2,
+    *,
+    goal: str = "",
+    verifier_config: dict | None = None,
+    db=None,
+    workspace_id: str | None = None,
+    max_repairs: int = 3,
 ) -> dict:
-    """Run main.py inside the sandbox and ask LLM to repair failing code up to max_repairs times."""
+    """Run main.py, verify correctness via call_verifier(), and rewrite up to max_repairs iterations."""
     entry = "main.py" if any(f["path"] == "main.py" for f in files) else (
         next((f["path"] for f in files if f["path"].endswith(".py")), "")
     )
     if not entry:
-        return {"ran": False, "exit_code": None, "stdout": "", "stderr": "", "repaired": False, "attempts": 0}
+        return {
+            "ran": False,
+            "exit_code": None,
+            "stdout": "",
+            "stderr": "",
+            "repaired": False,
+            "attempts": 0,
+            "passed": False,
+            "summary": "No Python entry file found to verify.",
+            "issues": ["No Python entry file found."],
+            "iterations": 0,
+        }
 
-    run_res = project_sandbox.run_script(workspace_id, entry_file=entry, timeout=30)
-    attempts = 1
+    max_iterations = max(1, min(int(max_repairs or 3), 3))
+    effective_goal = (goal or "").strip() or (
+        f"Reproduce '{paper_title}' faithfully on CPU without placeholders/stubs and print computed metrics."
+    )
     repaired = False
+    iterations = 0
+    run_res: dict = {"exit_code": -1, "stdout": "", "stderr": "", "duration_ms": 0}
+    verdict: dict = {"passed": False, "summary": "", "issues": [], "fix_instructions": ""}
 
-    while run_res["exit_code"] != 0 and attempts <= max_repairs:
-        current_files = {}
-        for fname in project_sandbox.list_files(workspace_id):
-            if fname == META_FILENAME:
-                continue
-            try:
-                current_files[fname] = project_sandbox.read_file(workspace_id, fname)[:4000]
-            except Exception:
-                continue
+    for iteration in range(1, max_iterations + 1):
+        iterations = iteration
+        run_res = project_sandbox.run_script(sandbox_scope, entry_file=entry, timeout=30)
 
-        repair_prompt = f"""A newly scaffolded research reproduction for "{paper_title}" failed when running `{entry}`.
-Fix the bug(s) cleanly across the affected file(s) so `{entry}` runs end-to-end on CPU without errors and prints evaluation metrics.
+        await _emit_verify_status(
+            workspace_id=workspace_id,
+            db=db,
+            label=f"Iteration {iteration}/{max_iterations}: Verifying...",
+        )
 
+        current_files = _read_sandbox_code_map(sandbox_scope)
+        verdict = await verify_code_execution(
+            goal=effective_goal,
+            files_or_code=current_files,
+            run_result={
+                "entry_file": entry,
+                "exit_code": run_res.get("exit_code"),
+                "stdout": run_res.get("stdout") or "",
+                "stderr": run_res.get("stderr") or "",
+            },
+            verifier_config=verifier_config,
+            primary_config=llm_config,
+        )
+
+        if verdict["passed"]:
+            await _emit_verify_status(
+                workspace_id=workspace_id,
+                db=db,
+                label=f"Iteration {iteration}/{max_iterations}: Passed",
+                log_action=f"[VERIFY {iteration}/{max_iterations}] Passed — {paper_title[:55]}",
+                log_reasoning=verdict["summary"],
+            )
+            break
+
+        will_rewrite = iteration < max_iterations
+        state_text = "Failed (re-writing)" if will_rewrite else "Failed (max iterations)"
+        await _emit_verify_status(
+            workspace_id=workspace_id,
+            db=db,
+            label=f"Iteration {iteration}/{max_iterations}: {state_text}",
+            log_action=f"[VERIFY {iteration}/{max_iterations}] {state_text}",
+            log_reasoning=f"{verdict['summary']} {'; '.join(verdict['issues'][:2])}".strip(),
+        )
+
+        if not will_rewrite:
+            break
+
+        repair_prompt = f"""A research reproduction for "{paper_title}" failed verification (Iteration {iteration}/{max_iterations}).
+Goal: {effective_goal}
+
+Verifier Summary: {verdict['summary']}
+Verifier Issues:
+{json.dumps(verdict['issues'], indent=2)}
+
+Fix Instructions for Coder:
+{verdict['fix_instructions']}
+
+Exit Code: {run_res.get('exit_code')}
 Stderr traceback:
-{run_res['stderr'][-2500:]}
+{(run_res.get('stderr') or '')[-2500:]}
 
 Stdout so far:
-{run_res['stdout'][-800:]}
+{(run_res.get('stdout') or '')[-1000:]}
 
 Current sandbox files:
 {json.dumps(current_files, indent=2)}
@@ -216,7 +336,7 @@ Current sandbox files:
 Past Research Memory:
 {json.dumps(memory_summary, indent=2)}
 
-Return ONLY strict JSON:
+Return ONLY strict JSON patching the affected file(s) so `{entry}` runs end-to-end on CPU, avoids stubs/placeholders, computes real metrics, and satisfies all verifier feedback:
 {{
   "diagnosis": "1 short sentence explaining the fix",
   "files": [
@@ -236,22 +356,25 @@ Return ONLY strict JSON:
             if not patched_files:
                 break
             for pf in patched_files:
-                project_sandbox.write_file(workspace_id, pf["path"], pf["content"])
+                project_sandbox.write_file(sandbox_scope, pf["path"], pf["content"])
             repaired = True
-            run_res = project_sandbox.run_script(workspace_id, entry_file=entry, timeout=30)
-            attempts += 1
         except Exception:
             break
 
     return {
         "ran": True,
         "entry_file": entry,
-        "exit_code": run_res["exit_code"],
+        "exit_code": run_res.get("exit_code"),
         "duration_ms": run_res.get("duration_ms", 0),
         "stdout": (run_res.get("stdout") or "")[-2000:],
         "stderr": (run_res.get("stderr") or "")[-1500:],
         "repaired": repaired,
-        "attempts": attempts,
+        "attempts": iterations,
+        "passed": bool(verdict.get("passed")),
+        "summary": str(verdict.get("summary") or ""),
+        "issues": list(verdict.get("issues") or []),
+        "fix_instructions": str(verdict.get("fix_instructions") or ""),
+        "iterations": iterations,
     }
 
 
@@ -389,6 +512,8 @@ async def generate_paper_sandbox(
     db=None,
     auto_verify: bool = True,
     sandbox_id: str | None = None,
+    verifier_config: dict | None = None,
+    paper_goal: str = "",
 ) -> dict:
     title = (paper_title or "").strip() or "Untitled Research Paper"
     storage_scope = sandbox_id or workspace_id
@@ -522,16 +647,36 @@ Strict Formatting Rules:
         result = project_sandbox.write_file(storage_scope, item["path"], item["content"])
         written_files.append(result["path"])
 
-    verification = {"ran": False, "exit_code": None, "stdout": "", "stderr": "", "repaired": False, "attempts": 0}
+    verification = {
+        "ran": False,
+        "exit_code": None,
+        "stdout": "",
+        "stderr": "",
+        "repaired": False,
+        "attempts": 0,
+        "passed": False,
+        "summary": "",
+        "issues": [],
+        "iterations": 0,
+    }
     if auto_verify:
+        verify_goal = (paper_goal or "").strip() or (
+            f"Reproduce '{effective_title}' cleanly on CPU and compute real quantitative metrics. "
+            f"{content_excerpt[:400]}".strip()
+        )
         verification = await _verify_and_repair_sandbox(
-            workspace_id=storage_scope,
+            sandbox_scope=storage_scope,
             paper_title=effective_title,
             files=files,
             memory_summary=memory_summary,
             llm_config=llm_config,
+            goal=verify_goal,
+            verifier_config=verifier_config,
+            db=db,
+            workspace_id=workspace_id,
+            max_repairs=3,
         )
-        if verification.get("exit_code") == 0 and tasks:
+        if verification.get("passed") and tasks:
             tasks[0]["completed"] = True
 
     metadata = {
@@ -565,6 +710,8 @@ async def run_paper_autopilot(
     paper_node_id: str,
     db,
     llm_config: dict | None = None,
+    verifier_config: dict | None = None,
+    goal: str = "",
 ) -> dict:
     """
     End-to-end paper autopilot:
@@ -626,6 +773,8 @@ async def run_paper_autopilot(
         db=db,
         auto_verify=True,
         sandbox_id=sandbox_scope,
+        verifier_config=verifier_config,
+        paper_goal=goal,
     )
 
     # Create a `code` Sandbox Project node connected to the main paper node
@@ -677,6 +826,7 @@ async def run_paper_autopilot(
             result_node_id = uuid.uuid4().hex
             res_x, res_y = await get_free_position(workspace_id, code_x, code_y + 170, db)
             exit_code = ver.get("exit_code")
+            ver_passed = bool(ver.get("passed")) if "passed" in ver else (exit_code == 0)
             stdout_tail = (ver.get("stdout") or ver.get("stderr") or "").strip()[-800:]
             cur.execute(
                 """
@@ -686,10 +836,19 @@ async def run_paper_autopilot(
                 (
                     result_node_id,
                     workspace_id,
-                    f"Verified Demo (exit {exit_code})" if exit_code == 0 else f"Sandbox Output (exit {exit_code})",
+                    f"Verified Demo (exit {exit_code})" if ver_passed else f"Needs Review (exit {exit_code})",
                     stdout_tail or "Executed main.py inside isolated sandbox.",
-                    json.dumps({"source": "sandbox_autopilot", "exit_code": exit_code, "repaired": ver.get("repaired", False)}),
-                    json.dumps(["sandbox", "verified" if exit_code == 0 else "needs_review"]),
+                    json.dumps(
+                        {
+                            "source": "sandbox_autopilot",
+                            "exit_code": exit_code,
+                            "repaired": ver.get("repaired", False),
+                            "passed": ver_passed,
+                            "verifier_summary": ver.get("summary") or "",
+                            "iterations": ver.get("iterations", ver.get("attempts", 1)),
+                        }
+                    ),
+                    json.dumps(["sandbox", "verified" if ver_passed else "needs_review"]),
                     res_x,
                     res_y,
                 ),
@@ -773,8 +932,10 @@ async def run_paper_autopilot(
                 code_node_id,
                 f"[PAPER AUTOPILOT] Built multi-file Sandbox for '{scaffold['paper_title'][:55]}'",
                 (
-                    f"Verified main.py in {ver.get('attempts', 1)} attempt(s)"
-                    + (" (auto-repaired runtime error)." if ver.get("repaired") else ".")
+                    f"{'Verified' if ver.get('passed') else 'Completed'} main.py in "
+                    f"{ver.get('iterations', ver.get('attempts', 1))} iteration(s)"
+                    + (" (auto-repaired runtime/verifier issues)." if ver.get("repaired") else ".")
+                    + (f" Verifier: {ver.get('summary')}" if ver.get("summary") else "")
                 ),
             ),
         )
