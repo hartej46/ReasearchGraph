@@ -1627,3 +1627,208 @@ async def run_paper_autopilot(
         "queued_suggestions": len(queued_suggestions),
         "scaffold": scaffold,
     }
+
+
+def _strip_outer_code_fence(text: str) -> str:
+    stripped = (text or "").strip("\r\n")
+    m = re.match(r"^```[a-zA-Z0-9_+-]*[ \t]*\r?\n([\s\S]*?)\r?\n```$", stripped)
+    if m:
+        return m.group(1)
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```[a-zA-Z0-9_+-]*[ \t]*\r?\n?", "", stripped)
+        stripped = re.sub(r"\r?\n?```\s*$", "", stripped)
+    return stripped
+
+
+def _extract_tweak_from_json_dict(parsed: dict, active_file: str) -> dict | None:
+    if not isinstance(parsed, dict):
+        return None
+    raw_files = parsed.get("proposed_files") or parsed.get("files")
+    files_by_path: dict[str, str] = {}
+    if isinstance(raw_files, dict):
+        for p, c in list(raw_files.items())[:8]:
+            path = str(p or "").strip()
+            if path and c is not None:
+                files_by_path[path] = str(c)
+    else:
+        for item in _normalize_files(raw_files):
+            files_by_path[item["path"]] = item["content"]
+
+    proposed_code = parsed.get("proposed_code")
+    if isinstance(proposed_code, str) and proposed_code.strip():
+        if active_file not in files_by_path:
+            files_by_path = {active_file: proposed_code, **files_by_path}
+    elif files_by_path:
+        proposed_code = files_by_path.get(active_file) or next(iter(files_by_path.values()))
+    else:
+        return None
+
+    proposed_files = [{"path": p, "content": c} for p, c in files_by_path.items()]
+    explanation = str(parsed.get("explanation") or "Applied requested code tweak.").strip()
+    return {
+        "explanation": explanation,
+        "proposed_code": proposed_code,
+        "proposed_files": proposed_files,
+    }
+
+
+def parse_tweak_response(raw_reply: str, active_file: str) -> dict:
+    """
+    Parse delimited tweak output (`===EXPLANATION===` + `===FILE: ...=== ... ===END_FILE===`)
+    with safe fallbacks for markdown code fences and JSON, never raising JSONDecodeError.
+    """
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", (raw_reply or "").strip(), flags=re.IGNORECASE).strip()
+    if not cleaned:
+        return {
+            "explanation": "LLM returned an empty response.",
+            "proposed_code": "",
+            "proposed_files": [],
+        }
+
+    # 1. Primary: ===EXPLANATION=== + ===FILE: path=== ... ===END_FILE===
+    file_matches = re.findall(
+        r"===FILE:\s*([^\n=]+?)\s*===\r?\n([\s\S]*?)(?:\r?\n?===END_FILE===|(?=\r?\n===FILE:\s*)|\Z)",
+        cleaned,
+    )
+    if file_matches:
+        exp_match = re.search(
+            r"===EXPLANATION===\s*\r?\n([\s\S]*?)(?=\r?\n===FILE:\s*|\Z)",
+            cleaned,
+        )
+        if exp_match:
+            explanation = exp_match.group(1).strip()
+        else:
+            first_file_idx = cleaned.find("===FILE:")
+            explanation = cleaned[:first_file_idx].replace("===EXPLANATION===", "").strip()
+
+        files_by_path: dict[str, str] = {}
+        for raw_path, raw_content in file_matches[:8]:
+            fpath = raw_path.strip()
+            fcontent = _strip_outer_code_fence(raw_content)
+            if fpath and fcontent.strip():
+                files_by_path[fpath] = fcontent
+
+        if files_by_path:
+            proposed_files = [{"path": p, "content": c} for p, c in files_by_path.items()]
+            proposed_code = files_by_path.get(active_file) or next(iter(files_by_path.values()))
+            return {
+                "explanation": explanation or "Applied requested code tweak.",
+                "proposed_code": proposed_code,
+                "proposed_files": proposed_files,
+            }
+
+    # 2. If explicitly JSON-fenced or raw JSON object, try JSON fallback before code-fence fallback
+    if cleaned.startswith("{") or re.search(r"```json\s*[\s\S]*?```", cleaned, flags=re.IGNORECASE):
+        try:
+            parsed = _extract_json_object(cleaned)
+            extracted = _extract_tweak_from_json_dict(parsed, active_file)
+            if extracted:
+                return extracted
+        except Exception:
+            pass
+
+    # 3. Fallback 1: Markdown code fence (```python ... ``` or ``` ... ```)
+    fence_match = re.search(r"```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)\r?\n?```", cleaned)
+    if fence_match:
+        fence_lang = (fence_match.group(1) or "").strip().lower()
+        fence_body = fence_match.group(2)
+        if fence_lang == "json":
+            try:
+                parsed = _extract_json_object(fence_body)
+                extracted = _extract_tweak_from_json_dict(parsed, active_file)
+                if extracted:
+                    return extracted
+            except Exception:
+                pass
+        elif fence_body.strip():
+            # Guard against untagged JSON inside bare ``` ... ```
+            if fence_body.lstrip().startswith("{"):
+                try:
+                    parsed = _extract_json_object(fence_body)
+                    extracted = _extract_tweak_from_json_dict(parsed, active_file)
+                    if extracted:
+                        return extracted
+                except Exception:
+                    pass
+            explanation = cleaned[: fence_match.start()].replace("===EXPLANATION===", "").strip()
+            return {
+                "explanation": explanation or "Applied requested code tweak.",
+                "proposed_code": fence_body,
+                "proposed_files": [{"path": active_file, "content": fence_body}],
+            }
+
+    # 4. Fallback 2: Inline JSON anywhere in reply
+    try:
+        parsed = _extract_json_object(cleaned)
+        extracted = _extract_tweak_from_json_dict(parsed, active_file)
+        if extracted:
+            return extracted
+    except Exception:
+        pass
+
+    # 5. Safe text-only return (never raise JSONDecodeError / 500)
+    explanation_only = cleaned.replace("===EXPLANATION===", "").strip()
+    return {
+        "explanation": explanation_only or "No code changes proposed.",
+        "proposed_code": "",
+        "proposed_files": [],
+    }
+
+
+async def tweak_sandbox_code(
+    *,
+    active_file: str,
+    current_code: str,
+    instruction: str,
+    project_context: dict[str, str] | None = None,
+    meta: dict | None = None,
+    last_stdout: str = "",
+    last_stderr: str = "",
+    llm_config: dict | None = None,
+) -> dict:
+    """Generate a human-in-the-loop sandbox code tweak using robust delimited blocks."""
+    meta_info = meta or {}
+    ctx = project_context or {}
+    terminal_block = ""
+    if (last_stderr or "").strip() or (last_stdout or "").strip():
+        terminal_block = (
+            f"\nRecent Terminal Output:\n"
+            f"STDOUT:\n{(last_stdout or '').strip()[-1200:]}\n"
+            f"STDERR:\n{(last_stderr or '').strip()[-1500:]}\n"
+        )
+
+    system_prompt = (
+        "You are a human-in-the-loop ML pair programmer. Given the full multi-file "
+        "sandbox project, recent terminal output, and the researcher's instruction, "
+        "propose clean, complete, runnable edits using exact ===EXPLANATION=== and "
+        "===FILE: ...=== ... ===END_FILE=== markers (NOT JSON)."
+    )
+    prompt = f"""Paper Context: {meta_info.get('paper_title', 'Research Sandbox')} — {meta_info.get('summary', '')}
+Target Active File: {active_file}
+Researcher Instruction: "{instruction.strip()}"
+
+Active File Content ({active_file}):
+```
+{current_code}
+```
+
+Other Project Files in Sandbox:
+{json.dumps(ctx, indent=2) if ctx else "None"}
+{terminal_block}
+Respond ONLY using this exact delimited format (no JSON escaping, no outer markdown fences inside ===FILE===):
+===EXPLANATION===
+<1-3 concise sentences explaining what you changed and why>
+===FILE: {active_file}===
+<complete updated file code>
+===END_FILE===
+Include additional ===FILE: <relative_path>=== ... ===END_FILE=== blocks ONLY if another file (such as config.py or requirements.txt) also needs a synchronized edit."""
+
+    raw_reply = await call_llm(
+        prompt,
+        system_prompt=system_prompt,
+        config=llm_config,
+        timeout=90.0,
+        json_mode=False,
+        max_tokens=6000,
+    )
+    return parse_tweak_response(raw_reply, active_file)

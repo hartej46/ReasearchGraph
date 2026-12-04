@@ -2320,30 +2320,37 @@ export default function SandboxIDE({
                     </div>
                     <p className="rg-sandbox-proposal-exp">{tweakSuggestion.explanation}</p>
 
-                    <UnifiedDiffViewer
-                      before={code}
-                      after={tweakSuggestion.proposed_code}
-                      patchText={tweakSuggestion.diff}
-                      filename={tweakSuggestion.targetPath || activeFile}
-                    />
-
-                    {tweakSuggestion.proposed_files
-                      ?.filter((pf) => pf.path !== (tweakSuggestion.targetPath || activeFile))
-                      .map((pf) => (
+                    {(tweakSuggestion.proposed_code || tweakSuggestion.proposed_files?.length > 0) && (
+                      <>
                         <UnifiedDiffViewer
-                          key={pf.path}
-                          before=""
-                          after={pf.content}
-                          filename={pf.path}
+                          before={code}
+                          after={tweakSuggestion.proposed_code}
+                          patchText={tweakSuggestion.diff}
+                          filename={tweakSuggestion.targetPath || activeFile}
                         />
-                      ))}
+
+                        {tweakSuggestion.proposed_files
+                          ?.filter((pf) => pf.path !== (tweakSuggestion.targetPath || activeFile))
+                          .map((pf) => (
+                            <UnifiedDiffViewer
+                              key={pf.path}
+                              before=""
+                              after={pf.content}
+                              filename={pf.path}
+                            />
+                          ))}
+                      </>
+                    )}
 
                     <div className="rg-sandbox-proposal-actions">
                       <button
                         type="button"
                         className="rg-sandbox-btn rg-sandbox-btn-primary rg-sandbox-btn-sm"
                         onClick={handleApplyTweak}
-                        disabled={applyingTweak}
+                        disabled={
+                          applyingTweak ||
+                          (!tweakSuggestion.proposed_code && !(tweakSuggestion.proposed_files?.length > 0))
+                        }
                       >
                         {applyingTweak ? <Loader2 size={13} className="rg-spin" /> : <Check size={13} />}
                         <span>{applyingTweak ? 'Applying…' : 'Apply to Editor'}</span>

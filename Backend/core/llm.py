@@ -68,6 +68,7 @@ async def call_llm(
     *,
     timeout: float = 120.0,
     json_mode: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     cfg = config or {}
     has_groq_key = bool((os.getenv("GROQ_API_KEY") or "").strip())
@@ -113,6 +114,8 @@ async def call_llm(
                         "messages": messages,
                         "stream": False,
                     }
+                    if max_tokens is not None:
+                        payload["options"] = {"num_predict": int(max_tokens)}
                     if json_mode:
                         payload["format"] = "json"
                     res = await client.post(ollama_url, json=payload)
@@ -132,8 +135,9 @@ async def call_llm(
                         "model": model,
                         "messages": messages,
                     }
-                    if json_mode:
-                        payload["max_tokens"] = 6000
+                    eff_max_tokens = max_tokens if max_tokens is not None else (6000 if json_mode else None)
+                    if eff_max_tokens is not None:
+                        payload["max_tokens"] = int(eff_max_tokens)
                     if json_mode and provider == "openai":
                         payload["response_format"] = {"type": "json_object"}
                     res = await client.post(
@@ -156,7 +160,7 @@ async def call_llm(
                 }
                 payload = {
                     "model": model,
-                    "max_tokens": 6000 if json_mode else 1024,
+                    "max_tokens": int(max_tokens) if max_tokens is not None else (6000 if json_mode else 1024),
                     "messages": [{"role": "user", "content": prompt}],
                 }
                 if system_prompt:

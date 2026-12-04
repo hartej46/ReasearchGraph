@@ -14,12 +14,11 @@ from core.llm import call_llm
 from services import project_sandbox
 from services.paper_scaffold import (
     META_FILENAME,
-    _extract_json_object,
-    _normalize_files,
     generate_paper_sandbox,
     load_paper_sandbox_meta,
     run_paper_autopilot,
     run_verify_and_fix_loop_on_sandbox,
+    tweak_sandbox_code as generate_sandbox_tweak,
 )
 from services.sandbox_runs import (
     DAILY_RUN_QUOTA,
@@ -726,71 +725,31 @@ async def tweak_sandbox_code(
         pass
 
     meta = load_paper_sandbox_meta(scope) or {}
-    terminal_block = ""
-    if body.last_stderr.strip() or body.last_stdout.strip():
-        terminal_block = (
-            f"\nRecent Terminal Output:\n"
-            f"STDOUT:\n{body.last_stdout.strip()[-1200:]}\n"
-            f"STDERR:\n{body.last_stderr.strip()[-1500:]}\n"
-        )
-
-    system_prompt = (
-        "You are a human-in-the-loop ML pair programmer. Given the full multi-file "
-        "sandbox project, recent terminal output, and the researcher's instruction, "
-        "propose clean, complete, runnable edits and return ONLY strict JSON."
-    )
-    prompt = f"""Paper Context: {meta.get('paper_title', 'Research Sandbox')} — {meta.get('summary', '')}
-Target Active File: {body.path}
-Researcher Instruction: "{body.instruction.strip()}"
-
-Active File Content ({body.path}):
-```
-{body.current_code}
-```
-
-Other Project Files in Sandbox:
-{json.dumps(project_context, indent=2) if project_context else "None"}
-{terminal_block}
-Return ONLY a strict JSON object with these exact keys:
-{{
-  "explanation": "1-2 concise sentences explaining what you changed and why",
-  "proposed_code": "the complete updated content of {body.path}",
-  "proposed_files": [
-    {{ "path": "{body.path}", "content": "complete updated content" }}
-  ]
-}}
-Include additional entries in "proposed_files" ONLY if another file (such as config.py or requirements.txt) also needs a synchronized edit."""
-
     try:
-        raw_reply = await call_llm(
-            prompt,
-            system_prompt=system_prompt,
-            config=llm_config,
-            timeout=90.0,
-            json_mode=True,
+        result = await generate_sandbox_tweak(
+            active_file=body.path,
+            current_code=body.current_code,
+            instruction=body.instruction,
+            project_context=project_context,
+            meta=meta,
+            last_stdout=body.last_stdout,
+            last_stderr=body.last_stderr,
+            llm_config=llm_config,
         )
-        parsed = _extract_json_object(raw_reply)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    proposed_files = _normalize_files(parsed.get("proposed_files"))
-    proposed_code = parsed.get("proposed_code")
-    if (not isinstance(proposed_code, str) or not proposed_code.strip()) and proposed_files:
-        match = next((f["content"] for f in proposed_files if f["path"] == body.path), None)
-        proposed_code = match or proposed_files[0]["content"]
-
-    if not isinstance(proposed_code, str) or not proposed_code.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="LLM response did not include proposed_code.",
-        )
-
-    if not proposed_files:
-        proposed_files = [{"path": body.path, "content": proposed_code}]
+    proposed_code = result.get("proposed_code") or ""
+    proposed_files = result.get("proposed_files") or []
+    diff_text = (
+        compute_unified_diff(body.current_code, proposed_code, body.path)
+        if proposed_code
+        else ""
+    )
 
     return {
-        "explanation": str(parsed.get("explanation") or "Applied requested code tweak.").strip(),
+        "explanation": result.get("explanation") or "Applied requested code tweak.",
         "proposed_code": proposed_code,
         "proposed_files": proposed_files,
-        "diff": compute_unified_diff(body.current_code, proposed_code, body.path),
+        "diff": diff_text,
     }
