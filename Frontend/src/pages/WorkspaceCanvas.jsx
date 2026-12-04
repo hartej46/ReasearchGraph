@@ -84,6 +84,24 @@ function buildWorkspaceWsUrl(workspaceId) {
 }
 
 const nodeTypes = { research: ResearchNode };
+const MAX_UNDO_HISTORY = 25;
+
+let canvasMutationQueue = Promise.resolve();
+
+function enqueueCanvasMutation(fn) {
+  const next = canvasMutationQueue.then(fn, fn);
+  canvasMutationQueue = next.catch(() => {});
+  return next;
+}
+
+function isTextInputElement(target) {
+  const candidates = [target, document.activeElement];
+  return candidates.some((el) => {
+    if (!(el instanceof Element)) return false;
+    if (el instanceof HTMLElement && el.isContentEditable) return true;
+    return Boolean(el.closest('input, textarea, select, [contenteditable="true"], .cm-editor'));
+  });
+}
 
 const LAYOUT_GROUP_ORDER = [
   ['paper', 'question'],
@@ -309,6 +327,8 @@ export default function WorkspaceCanvas() {
   const recognitionRef = useRef(null);
   const nodesRef = useRef([]);
   const edgesRef = useRef([]);
+  const undoStackRef = useRef([]);
+  const dragStartPosRef = useRef({});
   const supportsVoice = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
   useEffect(() => {
@@ -318,6 +338,103 @@ export default function WorkspaceCanvas() {
   useEffect(() => {
     edgesRef.current = edges;
   }, [edges]);
+
+  useEffect(() => {
+    undoStackRef.current = [];
+    dragStartPosRef.current = {};
+  }, [workspaceId]);
+
+  const pushUndoEntry = useCallback((entry) => {
+    if (!entry) return;
+    const next = [...undoStackRef.current, entry];
+    undoStackRef.current =
+      next.length > MAX_UNDO_HISTORY ? next.slice(next.length - MAX_UNDO_HISTORY) : next;
+  }, []);
+
+  const trackMutation = useCallback((fn) => enqueueCanvasMutation(fn), []);
+
+  const buildNodeSnapshot = useCallback(
+    (rfNode) => {
+      const rawMeta = rfNode?.data?.metadata;
+      const metadata_json =
+        typeof rawMeta === 'string'
+          ? rawMeta || '{}'
+          : rawMeta && typeof rawMeta === 'object'
+            ? JSON.stringify(rawMeta)
+            : '{}';
+      const tags = Array.isArray(rfNode?.data?.tags) ? rfNode.data.tags : [];
+      return {
+        id: rfNode.id,
+        workspace_id: workspaceId,
+        type: rfNode?.data?.type || 'note',
+        title: rfNode?.data?.title || 'Untitled',
+        url: rfNode?.data?.url || '',
+        content: typeof rfNode?.data?.content === 'string' ? rfNode.data.content : '',
+        metadata_json,
+        tags_json: JSON.stringify(tags),
+        group_id: rfNode?.data?.groupId || null,
+        pos_x: Number(rfNode?.position?.x ?? 0),
+        pos_y: Number(rfNode?.position?.y ?? 0),
+      };
+    },
+    [workspaceId]
+  );
+
+  const buildEdgeSnapshot = useCallback(
+    (rfEdge) => ({
+      id: rfEdge.id,
+      workspace_id: workspaceId,
+      source_id: rfEdge.source,
+      target_id: rfEdge.target,
+      label: typeof rfEdge.label === 'string' ? rfEdge.label : 'relates_to',
+      is_ai_suggested: Boolean(rfEdge?.data?.isAiSuggested),
+    }),
+    [workspaceId]
+  );
+
+  const remapNodeIdInUndoStack = useCallback((oldNodeId, newNodeId) => {
+    if (!oldNodeId || !newNodeId || oldNodeId === newNodeId) return;
+    undoStackRef.current = undoStackRef.current.map((entry) => {
+      if (entry.type === 'move_node' && entry.nodeId === oldNodeId) {
+        return { ...entry, nodeId: newNodeId };
+      }
+      if (entry.type === 'create_node' && entry.nodeId === oldNodeId) {
+        return { ...entry, nodeId: newNodeId };
+      }
+      if (entry.type === 'delete_node') {
+        const nextNode =
+          entry.node?.id === oldNodeId ? { ...entry.node, id: newNodeId } : entry.node;
+        const nextEdges = Array.isArray(entry.edges)
+          ? entry.edges.map((e) => ({
+              ...e,
+              source_id: e.source_id === oldNodeId ? newNodeId : e.source_id,
+              target_id: e.target_id === oldNodeId ? newNodeId : e.target_id,
+            }))
+          : entry.edges;
+        return { ...entry, node: nextNode, edges: nextEdges };
+      }
+      if (entry.type === 'delete_edge' && entry.edge) {
+        return {
+          ...entry,
+          edge: {
+            ...entry.edge,
+            source_id: entry.edge.source_id === oldNodeId ? newNodeId : entry.edge.source_id,
+            target_id: entry.edge.target_id === oldNodeId ? newNodeId : entry.edge.target_id,
+          },
+        };
+      }
+      return entry;
+    });
+  }, []);
+
+  const remapEdgeIdInUndoStack = useCallback((oldEdgeId, newEdgeId) => {
+    if (!oldEdgeId || !newEdgeId || oldEdgeId === newEdgeId) return;
+    undoStackRef.current = undoStackRef.current.map((entry) =>
+      entry.type === 'create_edge' && entry.edgeId === oldEdgeId
+        ? { ...entry, edgeId: newEdgeId }
+        : entry
+    );
+  }, []);
 
   const startSidebarResize = useCallback((e) => {
     e.preventDefault();
@@ -385,19 +502,34 @@ export default function WorkspaceCanvas() {
   // Delete a node from PostgreSQL (or queue offline) and remove from canvas
   const deleteNode = useCallback(
     async (nodeId) => {
+      if (!String(nodeId || '').startsWith('pending_node_')) {
+        const targetNode = nodesRef.current.find((n) => n.id === nodeId);
+        if (targetNode) {
+          const connectedEdges = edgesRef.current.filter(
+            (e) =>
+              !String(e.id || '').startsWith('pending_edge_') &&
+              (e.source === nodeId || e.target === nodeId)
+          );
+          pushUndoEntry({
+            type: 'delete_node',
+            node: buildNodeSnapshot(targetNode),
+            edges: connectedEdges.map(buildEdgeSnapshot),
+          });
+        }
+      }
       setNodes((nds) => nds.filter((n) => n.id !== nodeId));
       setEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
       setSelectedNode((prev) => (prev?.id === nodeId ? null : prev));
       try {
         if (!navigator.onLine) throw new Error('offline');
-        await fetch(`${API}/nodes/${nodeId}`, { method: 'DELETE' });
+        await trackMutation(() => fetch(`${API}/nodes/${nodeId}`, { method: 'DELETE' }));
       } catch {
         if (workspaceId && !String(nodeId).startsWith('offline_')) {
           queueOfflineMutation(workspaceId, { op: 'delete_node', nodeId });
         }
       }
     },
-    [workspaceId, queueOfflineMutation]
+    [workspaceId, queueOfflineMutation, pushUndoEntry, buildNodeSnapshot, buildEdgeSnapshot, trackMutation]
   );
 
   const openSandboxForNode = useCallback(async (nodeId = '', linkedPaperId = '', nodeTitle = '') => {
@@ -572,6 +704,230 @@ export default function WorkspaceCanvas() {
     },
     [formatNode]
   );
+
+  // Pop and reverse the latest reversible canvas action, syncing back to the server
+  const performUndo = useCallback(() => {
+    const wsId = workspaceId;
+    if (!wsId || undoStackRef.current.length === 0) return;
+
+    const stack = undoStackRef.current;
+    const entry = stack[stack.length - 1];
+    undoStackRef.current = stack.slice(0, -1);
+
+    if (entry.type === 'move_node') {
+      setNodes((nds) =>
+        nds.map((n) =>
+          n.id === entry.nodeId ? { ...n, position: { x: entry.prevPos.x, y: entry.prevPos.y } } : n
+        )
+      );
+      setSelectedNode((prev) =>
+        prev?.id === entry.nodeId
+          ? { ...prev, position: { x: entry.prevPos.x, y: entry.prevPos.y } }
+          : prev
+      );
+      setToast({ message: 'Undid node move', type: 'success' });
+
+      trackMutation(async () => {
+        try {
+          const res = await fetch(`${API}/nodes/${entry.nodeId}/position`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...getOptionalAuthHeaders() },
+            body: JSON.stringify({ pos_x: entry.prevPos.x, pos_y: entry.prevPos.y }),
+          });
+          if (!res.ok) throw new Error('Failed to undo node move');
+          await refreshGraph(wsId);
+        } catch {
+          setToast({ message: 'Could not sync node move undo to server.', type: 'error' });
+          await refreshGraph(wsId);
+        }
+      });
+    } else if (entry.type === 'create_node') {
+      setNodes((nds) => nds.filter((n) => n.id !== entry.nodeId));
+      setEdges((eds) =>
+        eds.filter((e) => e.source !== entry.nodeId && e.target !== entry.nodeId)
+      );
+      setSelectedNode((prev) => (prev?.id === entry.nodeId ? null : prev));
+      setToast({ message: 'Undid node creation', type: 'success' });
+
+      trackMutation(async () => {
+        try {
+          const res = await fetch(`${API}/nodes/${entry.nodeId}`, {
+            method: 'DELETE',
+            headers: { ...getOptionalAuthHeaders() },
+          });
+          if (!res.ok) throw new Error('Failed to undo node creation');
+          await refreshGraph(wsId);
+        } catch {
+          setToast({ message: 'Could not sync node creation undo to server.', type: 'error' });
+          await refreshGraph(wsId);
+        }
+      });
+    } else if (entry.type === 'delete_node' && entry.node) {
+      const { id: oldNodeId, ...nodeCreatePayload } = entry.node;
+      const optimisticNode = formatNode({ ...nodeCreatePayload, id: oldNodeId });
+      setNodes((nds) =>
+        nds.some((n) => n.id === oldNodeId) ? nds : [...nds, optimisticNode]
+      );
+      if (Array.isArray(entry.edges) && entry.edges.length > 0) {
+        setEdges((eds) => {
+          const existingIds = new Set(eds.map((e) => e.id));
+          const restored = entry.edges
+            .filter((e) => !existingIds.has(e.id))
+            .map((e) => ({
+              id: e.id,
+              source: e.source_id,
+              target: e.target_id,
+              label: e.label,
+              data: { isAiSuggested: Boolean(e.is_ai_suggested) },
+            }));
+          return restored.length > 0 ? [...eds, ...restored] : eds;
+        });
+      }
+      setToast({ message: 'Undid node deletion', type: 'success' });
+
+      trackMutation(async () => {
+        try {
+          const res = await fetch(`${API}/nodes`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getOptionalAuthHeaders() },
+            body: JSON.stringify({
+              ...nodeCreatePayload,
+              workspace_id: nodeCreatePayload.workspace_id || wsId,
+            }),
+          });
+          if (!res.ok) throw new Error('Failed to restore node');
+          const createdNode = await res.json();
+          const newNodeId = createdNode?.id || oldNodeId;
+          if (newNodeId !== oldNodeId) {
+            remapNodeIdInUndoStack(oldNodeId, newNodeId);
+          }
+
+          if (Array.isArray(entry.edges) && entry.edges.length > 0) {
+            for (const edgeSnap of entry.edges) {
+              const source_id =
+                edgeSnap.source_id === oldNodeId ? newNodeId : edgeSnap.source_id;
+              const target_id =
+                edgeSnap.target_id === oldNodeId ? newNodeId : edgeSnap.target_id;
+              try {
+                const edgeRes = await fetch(`${API}/edges`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', ...getOptionalAuthHeaders() },
+                  body: JSON.stringify({
+                    workspace_id: edgeSnap.workspace_id || wsId,
+                    source_id,
+                    target_id,
+                    label: edgeSnap.label || 'relates_to',
+                  }),
+                });
+                if (edgeRes.ok) {
+                  const createdEdge = await edgeRes.json().catch(() => null);
+                  if (createdEdge?.id && edgeSnap.id && createdEdge.id !== edgeSnap.id) {
+                    remapEdgeIdInUndoStack(edgeSnap.id, createdEdge.id);
+                  }
+                }
+              } catch {
+                // Skip un-restorable edge if peer endpoint is absent
+              }
+            }
+          }
+          await refreshGraph(wsId);
+        } catch {
+          setToast({ message: 'Could not sync node deletion undo to server.', type: 'error' });
+          await refreshGraph(wsId);
+        }
+      });
+    } else if (entry.type === 'create_edge') {
+      setEdges((eds) => eds.filter((e) => e.id !== entry.edgeId));
+      setToast({ message: 'Undid edge creation', type: 'success' });
+
+      trackMutation(async () => {
+        try {
+          const res = await fetch(`${API}/edges/${entry.edgeId}`, {
+            method: 'DELETE',
+            headers: { ...getOptionalAuthHeaders() },
+          });
+          if (!res.ok) throw new Error('Failed to undo edge creation');
+          await refreshGraph(wsId);
+        } catch {
+          setToast({ message: 'Could not sync edge creation undo to server.', type: 'error' });
+          await refreshGraph(wsId);
+        }
+      });
+    } else if (entry.type === 'delete_edge' && entry.edge) {
+      const { id: oldEdgeId, is_ai_suggested: isAiSuggested, ...edgeCreatePayload } = entry.edge;
+      setEdges((eds) =>
+        eds.some((e) => e.id === oldEdgeId)
+          ? eds
+          : [
+              ...eds,
+              {
+                id: oldEdgeId,
+                source: edgeCreatePayload.source_id,
+                target: edgeCreatePayload.target_id,
+                label: edgeCreatePayload.label,
+                data: { isAiSuggested: Boolean(isAiSuggested) },
+              },
+            ]
+      );
+      setToast({ message: 'Undid edge deletion', type: 'success' });
+
+      trackMutation(async () => {
+        try {
+          const res = await fetch(`${API}/edges`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getOptionalAuthHeaders() },
+            body: JSON.stringify({
+              workspace_id: edgeCreatePayload.workspace_id || wsId,
+              source_id: edgeCreatePayload.source_id,
+              target_id: edgeCreatePayload.target_id,
+              label: edgeCreatePayload.label || 'relates_to',
+            }),
+          });
+          if (!res.ok) throw new Error('Failed to restore edge');
+          const createdEdge = await res.json().catch(() => null);
+          if (createdEdge?.id && oldEdgeId && createdEdge.id !== oldEdgeId) {
+            remapEdgeIdInUndoStack(oldEdgeId, createdEdge.id);
+          }
+          await refreshGraph(wsId);
+        } catch {
+          setToast({ message: 'Could not sync edge deletion undo to server.', type: 'error' });
+          await refreshGraph(wsId);
+        }
+      });
+    }
+  }, [
+    workspaceId,
+    formatNode,
+    refreshGraph,
+    trackMutation,
+    remapNodeIdInUndoStack,
+    remapEdgeIdInUndoStack,
+  ]);
+
+  // Global Ctrl+Z / Cmd+Z canvas undo shortcut (ignored inside text inputs, CodeMirror, SandboxIDE, or modals)
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') {
+        return;
+      }
+      const hasOpenModal =
+        isSandboxOpen ||
+        Boolean(modalMode) ||
+        isEngineModalOpen ||
+        isTeamModalOpen ||
+        Boolean(document.querySelector('.rg-modal-backdrop, [role="dialog"][aria-modal="true"]'));
+      if (hasOpenModal || isTextInputElement(e.target)) {
+        return;
+      }
+      if (undoStackRef.current.length === 0) {
+        return;
+      }
+      e.preventDefault();
+      performUndo();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isSandboxOpen, modalMode, isEngineModalOpen, isTeamModalOpen, performUndo]);
 
   // Offline-first listener & automatic mutation queue sync on reconnect
   useEffect(() => {
@@ -755,45 +1111,125 @@ export default function WorkspaceCanvas() {
   );
 
   // Keyboard Backspace/Delete support for nodes and edges
-  const onNodesDelete = useCallback(async (deleted) => {
-    setSelectedNode((prev) =>
-      prev && deleted.some((node) => node.id === prev.id) ? null : prev
-    );
-    for (const node of deleted) {
-      await fetch(`${API}/nodes/${node.id}`, { method: 'DELETE' });
-    }
-  }, []);
+  const onNodesDelete = useCallback(
+    async (deleted) => {
+      const realDeleted = (deleted || []).filter(
+        (n) => !String(n.id || '').startsWith('pending_node_')
+      );
+      setSelectedNode((prev) =>
+        prev && realDeleted.some((node) => node.id === prev.id) ? null : prev
+      );
+      for (const node of realDeleted) {
+        await trackMutation(() => fetch(`${API}/nodes/${node.id}`, { method: 'DELETE' }));
+      }
+    },
+    [trackMutation]
+  );
 
-  const onEdgesDelete = useCallback(async (deleted) => {
-    for (const edge of deleted) {
-      await fetch(`${API}/edges/${edge.id}`, { method: 'DELETE' });
+  const onEdgesDelete = useCallback(
+    async (deleted) => {
+      const realDeleted = (deleted || []).filter(
+        (e) => !String(e.id || '').startsWith('pending_edge_')
+      );
+      for (const edge of realDeleted) {
+        await trackMutation(() => fetch(`${API}/edges/${edge.id}`, { method: 'DELETE' }));
+      }
+    },
+    [trackMutation]
+  );
+
+  // Record undo entries once React Flow finishes collecting deleted nodes & edges together
+  const handleElementsDelete = useCallback(
+    ({ nodes: deletedNodes = [], edges: deletedEdges = [] }) => {
+      const realNodes = deletedNodes.filter(
+        (n) => !String(n.id || '').startsWith('pending_node_')
+      );
+      const realEdges = deletedEdges.filter(
+        (e) => !String(e.id || '').startsWith('pending_edge_')
+      );
+      const deletedNodeIds = new Set(realNodes.map((n) => n.id));
+      const assignedEdgeIds = new Set();
+
+      for (const node of realNodes) {
+        const connected = realEdges.filter(
+          (e) =>
+            !assignedEdgeIds.has(e.id) &&
+            (e.source === node.id || e.target === node.id)
+        );
+        connected.forEach((e) => assignedEdgeIds.add(e.id));
+        pushUndoEntry({
+          type: 'delete_node',
+          node: buildNodeSnapshot(node),
+          edges: connected.map(buildEdgeSnapshot),
+        });
+      }
+
+      for (const edge of realEdges) {
+        if (!deletedNodeIds.has(edge.source) && !deletedNodeIds.has(edge.target)) {
+          pushUndoEntry({
+            type: 'delete_edge',
+            edge: buildEdgeSnapshot(edge),
+          });
+        }
+      }
+    },
+    [pushUndoEntry, buildNodeSnapshot, buildEdgeSnapshot]
+  );
+
+  const onNodeDragStart = useCallback((_, node, draggedNodes) => {
+    const list = Array.isArray(draggedNodes) && draggedNodes.length > 0 ? draggedNodes : [node];
+    for (const n of list) {
+      if (!n?.id || String(n.id).startsWith('pending_node_')) continue;
+      dragStartPosRef.current[n.id] = { x: n.position.x, y: n.position.y };
     }
   }, []);
 
   // Save node position when dropped
-  const onNodeDragStop = useCallback(async (_, node) => {
-    await fetch(`${API}/nodes/${node.id}/position`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pos_x: node.position.x, pos_y: node.position.y }),
-    });
-  }, []);
+  const onNodeDragStop = useCallback(
+    async (_, node, draggedNodes) => {
+      const list = Array.isArray(draggedNodes) && draggedNodes.length > 0 ? draggedNodes : [node];
+      const movedNodes = [];
+      for (const n of list) {
+        if (!n?.id || String(n.id).startsWith('pending_node_')) continue;
+        const prevPos = dragStartPosRef.current[n.id];
+        delete dragStartPosRef.current[n.id];
+        if (prevPos && (prevPos.x !== n.position.x || prevPos.y !== n.position.y)) {
+          pushUndoEntry({ type: 'move_node', nodeId: n.id, prevPos });
+          movedNodes.push(n);
+        } else if (!prevPos) {
+          movedNodes.push(n);
+        }
+      }
+      for (const n of movedNodes) {
+        await trackMutation(() =>
+          fetch(`${API}/nodes/${n.id}/position`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pos_x: n.position.x, pos_y: n.position.y }),
+          })
+        );
+      }
+    },
+    [pushUndoEntry, trackMutation]
+  );
 
   // Save new edge when connected, then ask AI to review & suggest semantic label (HITL)
   const onConnect = useCallback(
     async (params) => {
       if (!workspaceId) return;
-      const res = await fetch(`${API}/edges`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace_id: workspaceId,
-          source_id: params.source,
-          target_id: params.target,
-          label: 'relates_to',
-        }),
+      const saved = await trackMutation(async () => {
+        const res = await fetch(`${API}/edges`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspace_id: workspaceId,
+            source_id: params.source,
+            target_id: params.target,
+            label: 'relates_to',
+          }),
+        });
+        return res.json();
       });
-      const saved = await res.json();
       setEdges((eds) =>
         addEdge(
           {
@@ -805,6 +1241,9 @@ export default function WorkspaceCanvas() {
           eds
         )
       );
+      if (saved?.id) {
+        pushUndoEntry({ type: 'create_edge', edgeId: saved.id });
+      }
 
       if (navigator.onLine && saved?.id) {
         fetch(`${API}/workspaces/${workspaceId}/edges/review`, {
@@ -830,7 +1269,7 @@ export default function WorkspaceCanvas() {
           .catch(() => {});
       }
     },
-    [workspaceId, fetchAgentData]
+    [workspaceId, fetchAgentData, trackMutation, pushUndoEntry]
   );
 
   // Submit handler for ActionModal (Add Paper/Question/Note/Group, Ask "What If", or AI Harness)
@@ -909,14 +1348,19 @@ export default function WorkspaceCanvas() {
 
         try {
           if (!navigator.onLine) throw new Error('offline');
-          const res = await fetch(`${API}/nodes`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(nodePayload),
+          const saved = await trackMutation(async () => {
+            const res = await fetch(`${API}/nodes`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(nodePayload),
+            });
+            if (!res.ok) throw new Error('Failed');
+            return res.json();
           });
-          if (!res.ok) throw new Error('Failed');
-          const saved = await res.json();
           setNodes((nds) => [...nds, formatNode(saved)]);
+          if (saved?.id) {
+            pushUndoEntry({ type: 'create_node', nodeId: saved.id });
+          }
 
           if (modalMode === 'paper' && runAutopilot && navigator.onLine && saved?.id) {
             setToast({
@@ -2647,6 +3091,8 @@ export default function WorkspaceCanvas() {
               }}
               onNodesDelete={onNodesDelete}
               onEdgesDelete={onEdgesDelete}
+              onDelete={handleElementsDelete}
+              onNodeDragStart={onNodeDragStart}
               onNodeDragStop={onNodeDragStop}
               onConnect={onConnect}
               onNodeClick={(_, node) => setSelectedNode(node)}
