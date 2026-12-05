@@ -93,6 +93,16 @@ export default function ResearchNode({ id, data, selected }) {
   const exitCode = parsedMeta?.exit_code;
   const verdict = parsedMeta?.verdict;
   const isNodeVerified = verdict ? verdict === 'PASS' && exitCode === 0 : exitCode === 0;
+  const verifiedTier = parsedMeta?.verified_tier;
+  const verifiedReason = parsedMeta?.verified_reason || '';
+  const tierBadgeLabel =
+    verifiedTier === 'official'
+      ? 'Official'
+      : verifiedTier === 'top_reimplementation'
+        ? 'Top Repo'
+        : verifiedTier === 'relevant'
+          ? 'Verified Ref'
+          : '';
   const isPendingApproval = Boolean(data?.isPendingApproval);
   const isApprovalBusy = Boolean(data?.isApprovalBusy);
   const isVirtualPending = isPendingApproval && String(id || '').startsWith('pending_node_');
@@ -154,6 +164,19 @@ export default function ResearchNode({ id, data, selected }) {
               }}
             >
               {verdict === 'FAIL' && exitCode === 0 ? 'Logic Fail' : `Exit ${exitCode}`}
+            </span>
+          )}
+          {!isNodeVerified && !verdict && tierBadgeLabel && (
+            <span
+              className="rg-meta-chip"
+              title={verifiedReason || 'Verified by Gatekeeper Verifier Agent'}
+              style={{
+                color: 'var(--status-idle)',
+                borderColor: 'var(--log-approved-border)',
+                backgroundColor: 'var(--status-idle-bg)',
+              }}
+            >
+              {tierBadgeLabel}
             </span>
           )}
         </div>
