@@ -359,6 +359,106 @@ async def _fetch_readme_excerpt(owner: str, repo: str, branch: str = "main") -> 
         return {}
 
 
+async def discover_grounded_github_repos(
+    paper_title: str,
+    paper_url: str = "",
+    paper_content: str = "",
+    max_candidates: int = 6,
+) -> list[dict]:
+    """
+    High-signal repo discovery:
+    1. Direct GitHub URLs inside the paper text/notes.
+    2. Official `githubRepo` metadata from Hugging Face Papers API (when arXiv ID exists).
+    3. Quoted arXiv ID search + Python/title-keyword GitHub searches with README excerpts.
+    """
+    candidates_by_url: dict[str, dict] = {}
+    arxiv_match = ARXIV_ID_RE.search(paper_url or "") or ARXIV_ID_RE.search(paper_content or "")
+    arxiv_base_id = arxiv_match.group(1).split("v")[0] if arxiv_match else ""
+
+    # 1. Extract explicit GitHub links mentioned in paper text / content
+    direct_repos: list[tuple[str, str]] = []
+    for m in GITHUB_REPO_RE.finditer(paper_content or ""):
+        owner, repo = m.group(1), m.group(2).removesuffix(".git")
+        if owner.lower() not in {"sponsors", "topics", "search", "features", "orgs"}:
+            direct_repos.append((owner, repo))
+
+    # 2. Check Hugging Face Papers API for linked official GitHub repository
+    if arxiv_base_id:
+        try:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+                hf_res = await client.get(
+                    f"https://huggingface.co/api/papers/{quote_plus(arxiv_base_id)}",
+                    headers={"User-Agent": USER_AGENT},
+                )
+                if hf_res.status_code == 200:
+                    hf_data = hf_res.json() or {}
+                    gh_url = str(hf_data.get("githubRepo") or "").strip()
+                    gm = GITHUB_REPO_RE.search(gh_url)
+                    if gm:
+                        direct_repos.insert(0, (gm.group(1), gm.group(2)))
+        except Exception:
+            pass
+
+    if direct_repos:
+        fetched = await asyncio.gather(
+            *[_fetch_readme_excerpt(o, r) for o, r in direct_repos[:3]],
+            return_exceptions=True,
+        )
+        for item in fetched:
+            if isinstance(item, dict) and item.get("url"):
+                item["paper_linked"] = True
+                candidates_by_url[item["url"].lower()] = item
+
+    # 3. Scoped GitHub queries (arXiv ID + Python title terms)
+    search_tasks = []
+    if arxiv_base_id:
+        search_tasks.append(search_github(f'"{arxiv_base_id}"', max_results=4))
+    clean_title = re.sub(r"[^A-Za-z0-9\s\-+]", " ", paper_title or "").strip()
+    title_words = [
+        w for w in clean_title.split()
+        if len(w) > 1 and w.lower() not in {
+            "the", "for", "and", "with", "from", "using", "via", "based",
+            "is", "are", "all", "you", "need", "a", "an", "in", "on", "of", "to",
+        }
+    ]
+    if title_words:
+        q_py = f'{" ".join(title_words[:5])} language:Python'
+        search_tasks.append(search_github(q_py, max_results=max_candidates))
+
+    search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
+    raw_hits: list[dict] = []
+    for res in search_results:
+        if isinstance(res, list):
+            raw_hits.extend(res)
+
+    # Hydrate README excerpts for top unvisited hits so Verifier inspects actual repo READMEs
+    to_hydrate: list[tuple[str, str, dict]] = []
+    for hit in raw_hits:
+        u = str(hit.get("url") or "").strip()
+        if not u or u.lower() in candidates_by_url:
+            continue
+        gm = GITHUB_REPO_RE.search(u)
+        if gm:
+            to_hydrate.append((gm.group(1), gm.group(2), hit))
+        if len(to_hydrate) >= max_candidates:
+            break
+
+    if to_hydrate:
+        hydrated = await asyncio.gather(
+            *[_fetch_readme_excerpt(o, r) for o, r, _ in to_hydrate],
+            return_exceptions=True,
+        )
+        for (_, _, hit), full in zip(to_hydrate, hydrated):
+            merged = dict(hit)
+            if isinstance(full, dict) and full.get("url"):
+                merged.update({k: v for k, v in full.items() if v})
+            u_key = str(merged.get("url") or "").lower()
+            if u_key and u_key not in candidates_by_url:
+                candidates_by_url[u_key] = merged
+
+    return list(candidates_by_url.values())[: max_candidates + 2]
+
+
 async def search_huggingface(query: str, kind: str = "all", max_results: int = 4) -> dict:
     """Search Hugging Face Hub for models, datasets, and papers."""
     normalized_kind = (kind or "all").strip().lower()
