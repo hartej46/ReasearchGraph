@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import re
@@ -284,12 +285,23 @@ async def search_arxiv(query: str, max_results: int = 5) -> list[dict]:
 
 
 async def search_github(query: str, max_results: int = 5) -> list[dict]:
-    """Search public GitHub repositories."""
+    """Search public GitHub repositories scoped to code/ML topics instead of generic noise."""
+    cleaned_words = [
+        w for w in re.sub(r"[^A-Za-z0-9\-_+]", " ", query or "").split()
+        if len(w) > 1 and w.lower() not in {
+            "the", "for", "and", "with", "from", "using", "via", "based",
+            "into", "approach", "method", "paper", "study", "analysis",
+        }
+    ]
+    scoped_q = " ".join(cleaned_words[:6]).strip() or (query or "").strip()[:80]
+    if "language:" not in scoped_q.lower():
+        scoped_q = f"{scoped_q} in:name,description,readme"
+
     api_url = (
         f"https://api.github.com/search/repositories?"
-        f"q={quote_plus(query)}&sort=stars&order=desc&per_page={max_results}"
+        f"q={quote_plus(scoped_q)}&sort=stars&order=desc&per_page={max_results}"
     )
-    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
         res = await client.get(
             api_url,
             headers={
@@ -307,9 +319,44 @@ async def search_github(query: str, max_results: int = 5) -> list[dict]:
             "description": _clean_text(item.get("description") or "", 300),
             "stars": item.get("stargazers_count", 0),
             "language": item.get("language") or "Unknown",
+            "topics": (item.get("topics") or [])[:6],
         }
         for item in items
     ]
+
+
+async def _fetch_readme_excerpt(owner: str, repo: str, branch: str = "main") -> dict:
+    """Fetch repo metadata + short README excerpt quickly for Gatekeeper verification."""
+    repo_clean = repo.removesuffix(".git")
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+            repo_res, readme_res = await asyncio.gather(
+                client.get(f"https://api.github.com/repos/{owner}/{repo_clean}", headers=headers),
+                client.get(f"https://api.github.com/repos/{owner}/{repo_clean}/readme", headers=headers),
+                return_exceptions=True,
+            )
+            info = repo_res.json() if (not isinstance(repo_res, Exception) and repo_res.status_code == 200) else {}
+            readme_text = ""
+            if not isinstance(readme_res, Exception) and readme_res.status_code == 200:
+                encoded = (readme_res.json() or {}).get("content", "")
+                if encoded:
+                    readme_text = base64.b64decode(encoded).decode("utf-8", errors="replace")
+            if not readme_text and info:
+                raw_url = f"https://raw.githubusercontent.com/{owner}/{repo_clean}/{info.get('default_branch', branch)}/README.md"
+                raw_res = await client.get(raw_url, headers={"User-Agent": USER_AGENT})
+                if raw_res.status_code == 200:
+                    readme_text = raw_res.text
+        return {
+            "name": info.get("full_name") or f"{owner}/{repo_clean}",
+            "url": info.get("html_url") or f"https://github.com/{owner}/{repo_clean}",
+            "description": _clean_text(info.get("description") or "", 300),
+            "stars": info.get("stargazers_count", 0),
+            "language": info.get("language") or "Unknown",
+            "readme_excerpt": _clean_text(readme_text, 900),
+        }
+    except Exception:
+        return {}
 
 
 async def search_huggingface(query: str, kind: str = "all", max_results: int = 4) -> dict:
