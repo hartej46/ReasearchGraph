@@ -1838,18 +1838,26 @@ export default function WorkspaceCanvas() {
     }
   };
 
-  // Edge-aware DAG Auto-Layout: flows upstream roots left-to-right into connected downstream nodes
+  // Edge-aware, dimension-safe DAG Auto-Layout: never overlaps regardless of card height/width
   const autoLayout = async () => {
     if (nodes.length === 0 || isTidyingLayout) return;
     setIsTidyingLayout(true);
     try {
+      const rfNodes = rfInstance?.getNodes?.() || nodes;
+      const dimMap = new Map();
+      rfNodes.forEach((rn) => {
+        const w = Number(rn.measured?.width || rn.width || 290);
+        const h = Number(rn.measured?.height || rn.height || 200);
+        dimMap.set(rn.id, { w: Math.max(240, w), h: Math.max(120, h) });
+      });
+
       const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-      const incomingCount = new Map(nodes.map((n) => [n.id, 0]));
+      const incoming = new Map(nodes.map((n) => [n.id, []]));
       const outgoing = new Map(nodes.map((n) => [n.id, []]));
 
       edges.forEach((edge) => {
-        if (nodeMap.has(edge.source) && nodeMap.has(edge.target)) {
-          incomingCount.set(edge.target, (incomingCount.get(edge.target) || 0) + 1);
+        if (edge.source !== edge.target && nodeMap.has(edge.source) && nodeMap.has(edge.target)) {
+          incoming.get(edge.target).push(edge.source);
           outgoing.get(edge.source).push(edge.target);
         }
       });
@@ -1857,25 +1865,29 @@ export default function WorkspaceCanvas() {
       const layerById = new Map();
       const queue = [];
       nodes.forEach((n) => {
-        if ((incomingCount.get(n.id) || 0) === 0) {
+        if ((incoming.get(n.id) || []).length === 0) {
           layerById.set(n.id, 0);
           queue.push(n.id);
         }
       });
 
-      // Fallback if cyclic or all connected
       if (queue.length === 0 && nodes.length > 0) {
         layerById.set(nodes[0].id, 0);
         queue.push(nodes[0].id);
       }
 
-      while (queue.length > 0) {
+      const maxDepth = Math.max(nodes.length + 2, 12);
+      let steps = 0;
+      const maxSteps = nodes.length * nodes.length + 16;
+      while (queue.length > 0 && steps < maxSteps) {
+        steps += 1;
         const cur = queue.shift();
         const curLayer = layerById.get(cur) || 0;
         (outgoing.get(cur) || []).forEach((nxt) => {
           const prevLayer = layerById.get(nxt);
-          if (prevLayer === undefined || curLayer + 1 > prevLayer) {
-            layerById.set(nxt, Math.min(curLayer + 1, 6));
+          const nextLayer = Math.min(curLayer + 1, maxDepth);
+          if (prevLayer === undefined || (nextLayer > prevLayer && nextLayer <= nodes.length)) {
+            layerById.set(nxt, nextLayer);
             queue.push(nxt);
           }
         });
@@ -1890,24 +1902,41 @@ export default function WorkspaceCanvas() {
         layerBuckets.get(layer).push(node);
       });
 
+      const sortedCols = Array.from(layerBuckets.keys()).sort((a, b) => a - b);
       const updates = [];
-      const startX = 100;
-      const startY = 80;
-      const colStep = 340;
-      const rowStep = 215;
+      const placedY = new Map();
+      const gapX = 96;
+      const gapY = 44;
+      let curX = 100;
 
-      Array.from(layerBuckets.keys())
-        .sort((a, b) => a - b)
-        .forEach((colIdx) => {
-          const colNodes = layerBuckets.get(colIdx) || [];
-          colNodes.forEach((node, rowIdx) => {
-            updates.push({
-              id: node.id,
-              pos_x: startX + colIdx * colStep,
-              pos_y: startY + rowIdx * rowStep,
-            });
-          });
+      sortedCols.forEach((colIdx) => {
+        const colNodes = [...(layerBuckets.get(colIdx) || [])];
+        // Sort nodes within column by average parent Y to keep branches untangled
+        colNodes.sort((a, b) => {
+          const avgParentY = (node) => {
+            const parents = (incoming.get(node.id) || []).filter((pid) => placedY.has(pid));
+            if (parents.length === 0) return Number(node.position?.y || 0);
+            return parents.reduce((sum, pid) => sum + placedY.get(pid), 0) / parents.length;
+          };
+          return avgParentY(a) - avgParentY(b);
         });
+
+        let maxColW = 280;
+        let curY = 80;
+        colNodes.forEach((node) => {
+          const { w, h } = dimMap.get(node.id) || { w: 290, h: 200 };
+          maxColW = Math.max(maxColW, w);
+          updates.push({
+            id: node.id,
+            pos_x: Math.round(curX),
+            pos_y: Math.round(curY),
+          });
+          placedY.set(node.id, curY + h / 2);
+          curY += h + gapY;
+        });
+
+        curX += maxColW + gapX;
+      });
 
       const posMap = new Map(updates.map((u) => [u.id, { x: u.pos_x, y: u.pos_y }]));
       setNodes((nds) =>
