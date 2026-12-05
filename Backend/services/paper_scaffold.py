@@ -7,8 +7,9 @@ from core.llm import call_llm, resolve_verifier_config
 from core.ws import ws_manager
 from services import project_sandbox
 from services.agents import get_free_position
+from services.node_verifier import verify_candidate_items
 from services.sandbox_runs import compute_unified_diff, record_sandbox_run
-from services.tools import fetch_url, search_arxiv, search_github
+from services.tools import discover_grounded_github_repos, fetch_url, search_arxiv, search_github
 
 META_FILENAME = ".sandbox_meta.json"
 
@@ -167,8 +168,11 @@ async def _gather_internet_context(
     paper_title: str,
     paper_url: str,
     paper_content: str,
+    *,
+    llm_config: dict | None = None,
+    verifier_config: dict | None = None,
 ) -> dict:
-    """Fetch paper URL (if needed) plus related arXiv papers & GitHub repos in parallel."""
+    """Fetch paper URL, grounded GitHub repos, and arXiv papers, then filter via Gatekeeper Verifier."""
     fetched_url_data = None
     if paper_url and len((paper_content or "").strip()) < 250:
         try:
@@ -185,25 +189,68 @@ async def _gather_internet_context(
         paper_content.strip()
         or (fetched_url_data or {}).get("content", "").strip()
     )
+    resolved_url = (fetched_url_data or {}).get("url") or paper_url
 
     query_terms = re.sub(r"[^A-Za-z0-9\s-]", " ", effective_title)
     query_terms = " ".join(query_terms.split()[:7]) or effective_title[:60]
 
     arxiv_res, github_res = await asyncio.gather(
-        search_arxiv(query_terms, max_results=3),
-        search_github(query_terms, max_results=3),
+        search_arxiv(query_terms, max_results=5),
+        discover_grounded_github_repos(
+            effective_title,
+            paper_url=resolved_url,
+            paper_content=effective_content,
+            max_candidates=6,
+        ),
         return_exceptions=True,
     )
 
-    arxiv_papers = arxiv_res if isinstance(arxiv_res, list) else []
-    github_repos = github_res if isinstance(github_res, list) else []
+    raw_papers = arxiv_res if isinstance(arxiv_res, list) else []
+    raw_repos = github_res if isinstance(github_res, list) else []
+
+    candidates = [
+        {"kind": "paper", **p} for p in raw_papers if isinstance(p, dict)
+    ] + [
+        {"kind": "code", **g} for g in raw_repos if isinstance(g, dict)
+    ]
+
+    ver_res = await verify_candidate_items(
+        context_title=effective_title,
+        context_summary=effective_content[:1200],
+        candidates=candidates,
+        llm_config=llm_config,
+        verifier_config=verifier_config,
+        max_per_kind={"code": 2, "paper": 2},
+    )
+    accepted = ver_res.get("accepted") or []
+    verified_papers = [c for c in accepted if c.get("kind") == "paper"]
+    verified_repos = [c for c in accepted if c.get("kind") == "code"]
+
+    # Single broadened retry if all initial GitHub repo candidates were noise/rejected
+    if not verified_repos and query_terms:
+        try:
+            retry_terms = " ".join(query_terms.split()[:4])
+            extra_repos = await search_github(f"{retry_terms} implementation", max_results=4)
+            if extra_repos:
+                retry_check = await verify_candidate_items(
+                    context_title=effective_title,
+                    context_summary=effective_content[:1200],
+                    candidates=[{"kind": "code", **g} for g in extra_repos],
+                    llm_config=llm_config,
+                    verifier_config=verifier_config,
+                    max_per_kind={"code": 2},
+                )
+                verified_repos = [c for c in (retry_check.get("accepted") or []) if c.get("kind") == "code"]
+        except Exception:
+            pass
 
     return {
         "title": effective_title,
-        "url": (fetched_url_data or {}).get("url") or paper_url,
+        "url": resolved_url,
         "content": effective_content,
-        "arxiv_papers": arxiv_papers,
-        "github_repos": github_repos,
+        "arxiv_papers": verified_papers,
+        "github_repos": verified_repos,
+        "gatekeeper_summary": ver_res.get("summary") or "",
     }
 
 
@@ -898,7 +945,13 @@ async def generate_paper_sandbox(
 ) -> dict:
     title = (paper_title or "").strip() or "Untitled Research Paper"
     storage_scope = sandbox_id or workspace_id
-    internet = await _gather_internet_context(title, paper_url, paper_content)
+    internet = await _gather_internet_context(
+        title,
+        paper_url,
+        paper_content,
+        llm_config=llm_config,
+        verifier_config=verifier_config,
+    )
     effective_title = internet["title"]
     content_excerpt = (internet["content"] or "").strip()[:6000]
     memory_summary = _load_research_memory_summary(workspace_id, db)
@@ -1550,6 +1603,12 @@ async def run_paper_autopilot(
                     "url": p.get("url") or "",
                     "content": (p.get("summary") or "")[:600],
                     "tags": ["related-work", "arxiv"],
+                    "metadata": {
+                        "verified_by": "agent_verifier",
+                        "verified_tier": p.get("verified_tier") or "relevant",
+                        "verified_confidence": p.get("verified_confidence", 0.8),
+                        "verified_reason": p.get("verified_reason") or "Verified related paper.",
+                    },
                     "connect_to_id": paper_node_id,
                     "edge_label": "related_paper",
                 },
@@ -1564,21 +1623,29 @@ async def run_paper_autopilot(
                     workspace_id,
                     paper_node_id,
                     f"[ADD RELATED PAPER] {(p.get('title') or '')[:80]}",
-                    "Found related arXiv paper during paper analysis — approve to add and link to main paper.",
+                    p.get("verified_reason") or "Verified related arXiv paper — approve to add and link to main paper.",
                     json.dumps(payload),
                 ),
             )
             queued_suggestions.append(cur.fetchone()["id"])
 
         for g in (internet_info.get("github_repos") or [])[:2]:
+            repo_title = g.get("full_name") or g.get("name") or "GitHub Implementation"
+            tier = g.get("verified_tier") or "top_reimplementation"
             payload = {
                 "tool": "create_node",
                 "args": {
                     "type": "code",
-                    "title": (g.get("full_name") or "GitHub Implementation")[:160],
+                    "title": repo_title[:160],
                     "url": g.get("url") or "",
                     "content": f"{g.get('description') or ''} (★ {g.get('stars', 0)}, {g.get('language') or 'Python'})",
-                    "tags": ["github", "reference-repo"],
+                    "tags": ["github", "official-repo" if tier == "official" else "reference-repo"],
+                    "metadata": {
+                        "verified_by": "agent_verifier",
+                        "verified_tier": tier,
+                        "verified_confidence": g.get("verified_confidence", 0.85),
+                        "verified_reason": g.get("verified_reason") or "Verified code repository.",
+                    },
                     "connect_to_id": paper_node_id,
                     "edge_label": "reference_repo",
                 },
@@ -1592,8 +1659,8 @@ async def run_paper_autopilot(
                 (
                     workspace_id,
                     paper_node_id,
-                    f"[ADD GITHUB REPO] {(g.get('full_name') or '')[:80]}",
-                    "Found open-source GitHub repository for this paper — approve to link on canvas.",
+                    f"[ADD GITHUB REPO] {repo_title[:80]}",
+                    g.get("verified_reason") or "Verified GitHub repository — approve to link on canvas.",
                     json.dumps(payload),
                 ),
             )
