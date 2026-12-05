@@ -6,6 +6,7 @@ from core.llm import call_llm_json, verify_code_execution
 from core.ws import ws_manager
 from services import project_sandbox
 from services.agents import get_free_position
+from services.node_verifier import verify_candidate_items
 from services.paper_scaffold import (
     META_FILENAME,
     load_paper_sandbox_meta,
@@ -981,10 +982,69 @@ CRITICAL AGENT RULES:
                         db.commit()
 
             actions = reply.get("proposed_actions") or []
-            valid_actions = [
+            raw_valid_actions = [
                 act for act in actions
                 if isinstance(act, dict) and str(act.get("tool") or "") in MUTATION_TOOLS
             ] if isinstance(actions, list) else []
+
+            # Universal Gatekeeper Verifier: filter discovered external nodes (GitHub repos, papers, datasets)
+            # before executing or proposing so off-topic noise never hits the graph.
+            external_create_indices: list[int] = []
+            external_candidates: list[dict] = []
+            for i_act, act in enumerate(raw_valid_actions):
+                if act.get("tool") != "create_node":
+                    continue
+                cargs = act.get("args") or {}
+                ctype = str(cargs.get("type") or "").lower()
+                curl = str(cargs.get("url") or "").strip()
+                if ctype in ("code", "paper", "dataset") and curl and curl not in cleaned_goal:
+                    external_create_indices.append(i_act)
+                    external_candidates.append(
+                        {
+                            "act_idx": i_act,
+                            "kind": ctype,
+                            "title": cargs.get("title") or "",
+                            "url": curl,
+                            "description": cargs.get("content") or "",
+                        }
+                    )
+
+            valid_actions = list(raw_valid_actions)
+            if external_candidates:
+                try:
+                    anchor_title = next(
+                        (n.get("title") for n in graph.get("nodes", []) if n.get("type") == "paper"),
+                        cleaned_goal[:120],
+                    )
+                    gk = await verify_candidate_items(
+                        context_title=anchor_title or cleaned_goal[:120],
+                        goal=cleaned_goal,
+                        candidates=external_candidates,
+                        llm_config=llm_config,
+                        verifier_config=verifier_config,
+                        max_per_kind={"code": 4, "paper": 5, "dataset": 3},
+                    )
+                    accepted_map = {
+                        c["act_idx"]: c for c in (gk.get("accepted") or []) if "act_idx" in c
+                    }
+                    rejected_indices = {
+                        c["act_idx"] for c in (gk.get("rejected") or []) if "act_idx" in c
+                    }
+                    filtered_actions = []
+                    for i_act, act in enumerate(raw_valid_actions):
+                        if i_act in rejected_indices:
+                            continue
+                        if i_act in accepted_map:
+                            meta_patch = dict((act.get("args") or {}).get("metadata") or {})
+                            meta_patch["verified_by"] = "agent_verifier"
+                            meta_patch["verified_tier"] = accepted_map[i_act].get("verified_tier", "relevant")
+                            meta_patch["verified_confidence"] = accepted_map[i_act].get("verified_confidence", 0.8)
+                            meta_patch["verified_reason"] = accepted_map[i_act].get("verified_reason", "")
+                            act["args"]["metadata"] = meta_patch
+                        filtered_actions.append(act)
+                    valid_actions = filtered_actions
+                except Exception:
+                    valid_actions = raw_valid_actions
 
             if auto_approve:
                 for act in valid_actions:
