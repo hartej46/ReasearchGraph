@@ -13,7 +13,6 @@ import {
   HelpCircle,
   StickyNote,
   Sparkles,
-  FlaskConical,
   GitBranch,
   Download,
   LayoutGrid,
@@ -263,8 +262,6 @@ export default function WorkspaceCanvas() {
   const [agents, setAgents] = useState([]);
   const [logs, setLogs] = useState([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [isRunningExperiment, setIsRunningExperiment] = useState(false);
-  const [isRunningWhatIf, setIsRunningWhatIf] = useState(false);
   const [pendingLogId, setPendingLogId] = useState(null);
   const [isTidyingLayout, setIsTidyingLayout] = useState(false);
   const [isResettingDemo, setIsResettingDemo] = useState(false);
@@ -1272,29 +1269,13 @@ export default function WorkspaceCanvas() {
     [workspaceId, fetchAgentData, trackMutation, pushUndoEntry]
   );
 
-  // Submit handler for ActionModal (Add Paper/Question/Note/Group, Ask "What If", or AI Harness)
-  const handleModalSubmit = async ({ title, url, content, tags, question, goal, autoApprove, runAutopilot }) => {
+  // Submit handler for ActionModal (Add Paper/Question/Note/Group, Sandbox Experiment, or AI Harness)
+  const handleModalSubmit = async ({ title, url, content, tags, goal, autoApprove, runAutopilot }) => {
     if (!workspaceId || !modalMode || isModalSubmitting) return;
     setIsModalSubmitting(true);
-    if (modalMode === 'what_if') {
-      setIsRunningWhatIf(true);
-    }
 
     try {
-      if (modalMode === 'what_if') {
-        const res = await fetch(`${API}/workspaces/${workspaceId}/agents/what-if`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
-          body: JSON.stringify({ question }),
-        });
-        const data = await res.json();
-        if (data?.error) {
-          setToast({ message: data.error, type: 'error' });
-          return;
-        }
-        await refreshGraph(workspaceId);
-        await fetchAgentData();
-      } else if (modalMode === 'harness') {
+      if (modalMode === 'harness') {
         const res = await fetch(`${API}/workspaces/${workspaceId}/agents/dispatch`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getLLMHeaders() },
@@ -1416,7 +1397,6 @@ export default function WorkspaceCanvas() {
       setToast({ message: 'Request failed. Please ensure the backend server is running.', type: 'error' });
     } finally {
       setIsModalSubmitting(false);
-      setIsRunningWhatIf(false);
     }
   };
 
@@ -1855,23 +1835,6 @@ export default function WorkspaceCanvas() {
       setToast({ message: 'Analyze request failed. Please check the backend connection.', type: 'error' });
     } finally {
       setIsAnalyzing(false);
-    }
-  };
-
-  // Workflow 2: Request approval to run SMOTE reproduction experiment
-  const requestExperiment = async () => {
-    if (!workspaceId || isRunningExperiment) return;
-    setIsRunningExperiment(true);
-    try {
-      await fetch(`${API}/workspaces/${workspaceId}/agents/experiment/request`, {
-        method: 'POST',
-        headers: { ...getLLMHeaders() },
-      });
-      await fetchAgentData();
-    } catch {
-      setToast({ message: 'Failed to request reproduction experiment.', type: 'error' });
-    } finally {
-      setIsRunningExperiment(false);
     }
   };
 
@@ -2664,15 +2627,16 @@ export default function WorkspaceCanvas() {
           <div className="rg-topbar-dropdown">
             <button
               type="button"
-              className="rg-btn rg-btn-primary"
-              onClick={() => setOpenTopMenu((prev) => (prev === 'run' ? null : 'run'))}
-              aria-expanded={openTopMenu === 'run'}
+              className="rg-btn rg-btn-secondary"
+              onClick={() => setOpenTopMenu((prev) => (prev === 'actions' ? null : 'actions'))}
+              aria-expanded={openTopMenu === 'actions'}
+              title="Workspace AI quick actions"
             >
-              <Play size={13} strokeWidth={2} />
-              <span>Run</span>
-              <ChevronDown size={13} strokeWidth={1.8} />
+              <Sparkles size={14} strokeWidth={1.7} />
+              <span>Actions</span>
+              <ChevronDown size={13} strokeWidth={1.6} />
             </button>
-            {openTopMenu === 'run' && (
+            {openTopMenu === 'actions' && (
               <div className="rg-topbar-menu" role="menu">
                 <button
                   type="button"
@@ -2685,35 +2649,8 @@ export default function WorkspaceCanvas() {
                   }}
                 >
                   <Sparkles size={15} strokeWidth={1.6} />
-                  <span>{isAnalyzing ? 'Analyzing...' : 'Analyze & Cluster'}</span>
+                  <span>{isAnalyzing ? 'Extracting...' : 'Extract Datasets & Notes'}</span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="rg-topbar-menu-item"
-                  disabled={isRunningExperiment}
-                  onClick={() => {
-                    setOpenTopMenu(null);
-                    requestExperiment();
-                  }}
-                >
-                  <FlaskConical size={15} strokeWidth={1.6} />
-                  <span>{isRunningExperiment ? 'Requesting...' : 'Run Reproduction'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="rg-topbar-menu-item"
-                  disabled={isRunningWhatIf}
-                  onClick={() => {
-                    setOpenTopMenu(null);
-                    setModalMode('what_if');
-                  }}
-                >
-                  <GitBranch size={15} strokeWidth={1.6} />
-                  <span>{isRunningWhatIf ? 'Running...' : 'Ask "What If"'}</span>
-                </button>
-                <div className="rg-topbar-menu-sep" />
                 <button
                   type="button"
                   role="menuitem"
