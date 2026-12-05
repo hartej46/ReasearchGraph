@@ -2977,58 +2977,88 @@ export default function WorkspaceCanvas() {
               style={{
                 height: '100%',
                 overflowY: 'auto',
-                padding: '20px',
+                padding: '24px',
+                paddingLeft: selectedNode ? '332px' : '24px',
+                transition: 'padding-left 160ms ease',
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-                gap: '12px',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+                gap: '16px',
                 alignContent: 'start',
               }}
             >
               {displayedNodes
                 .filter((n) => nodeMatchesSearch(n) && nodeMatchesTopic(n))
-                .map((node) => (
-                  <div
-                    key={node.id}
-                    className="rg-card"
-                    style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '8px' }}
-                    onClick={() => setSelectedNode(node)}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="rg-node-badge" data-node-type={node.data?.type}>
-                        {node.data?.type}
-                      </span>
-                      <button
-                        type="button"
-                        className="rg-btn rg-btn-secondary"
-                        style={{ padding: '2px 8px', fontSize: '11px' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          focusNodeOnCanvas(node);
-                        }}
-                      >
-                        Jump to Graph
-                      </button>
-                    </div>
-                    <strong style={{ fontSize: '13.5px' }}>{node.data?.title}</strong>
-                    {node.data?.content && (
-                      <p style={{ fontSize: '12px', opacity: 0.78, margin: 0, lineHeight: 1.4 }}>
-                        {String(node.data.content).slice(0, 140)}
-                      </p>
-                    )}
-                    {(node.data?.tags?.length > 0 || node.data?.groupTitle) && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                        {node.data?.groupTitle && (
-                          <span className="rg-suggestion-chip">{node.data.groupTitle}</span>
-                        )}
-                        {(node.data?.tags || []).map((t) => (
-                          <span key={t} className="rg-suggestion-chip">
-                            #{t}
-                          </span>
-                        ))}
+                .map((node) => {
+                  const tags = Array.isArray(node.data?.tags) ? node.data.tags : [];
+                  const visibleTags = tags.slice(0, 2);
+                  const extraTags = tags.length - visibleTags.length;
+                  const isSelected = selectedNode?.id === node.id;
+                  return (
+                    <div
+                      key={node.id}
+                      className="rg-card"
+                      style={{
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                        padding: '16px',
+                        borderColor: isSelected ? 'var(--accent-primary)' : undefined,
+                      }}
+                      onClick={() => setSelectedNode(node)}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <span className="rg-node-badge" data-node-type={node.data?.type}>
+                          {node.data?.type}
+                        </span>
+                        <button
+                          type="button"
+                          className="rg-btn rg-btn-ghost"
+                          style={{ padding: '2px 7px', fontSize: '11px', height: '24px', color: 'var(--text-muted)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            focusNodeOnCanvas(node);
+                          }}
+                          title="Focus this node on the graph"
+                        >
+                          Graph ↗
+                        </button>
                       </div>
-                    )}
-                  </div>
-                ))}
+                      <strong style={{ fontSize: '14px', lineHeight: 1.35 }}>{node.data?.title}</strong>
+                      {node.data?.content && (
+                        <p
+                          style={{
+                            fontSize: '12.5px',
+                            color: 'var(--text-secondary)',
+                            margin: 0,
+                            lineHeight: 1.45,
+                            display: '-webkit-box',
+                            WebkitLineClamp: 3,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {String(node.data.content)}
+                        </p>
+                      )}
+                      {(visibleTags.length > 0 || node.data?.groupTitle) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: 'auto', paddingTop: '2px' }}>
+                          {node.data?.groupTitle && (
+                            <span className="rg-suggestion-chip">{node.data.groupTitle}</span>
+                          )}
+                          {visibleTags.map((t) => (
+                            <span key={t} className="rg-suggestion-chip">
+                              #{t}
+                            </span>
+                          ))}
+                          {extraTags > 0 && (
+                            <span className="rg-suggestion-chip">+{extraTags}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
             </div>
           ) : (
             <ReactFlow
