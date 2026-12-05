@@ -3103,13 +3103,15 @@ export default function WorkspaceCanvas() {
                 gap={24}
                 size={1.25}
               />
-              <MiniMap
-                position="bottom-right"
-                pannable
-                zoomable
-                nodeColor={(node) => getNodeColor(node.data?.type, theme)}
-                maskColor={theme === 'dark' ? 'rgba(11, 11, 14, 0.72)' : 'rgba(250, 250, 250, 0.78)'}
-              />
+              {displayedNodes.length > 50 && (
+                <MiniMap
+                  position="bottom-right"
+                  pannable
+                  zoomable
+                  nodeColor={(node) => getNodeColor(node.data?.type, theme)}
+                  maskColor={theme === 'dark' ? 'rgba(11, 11, 14, 0.72)' : 'rgba(250, 250, 250, 0.78)'}
+                />
+              )}
             </ReactFlow>
           )}
 

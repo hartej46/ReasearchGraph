@@ -1366,14 +1366,16 @@ samp {
 .rg-handle.react-flow__handle {
   width: 9px;
   height: 9px;
+  opacity: 0;
   background-color: var(--border-strong);
   border: 2px solid var(--bg-surface);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
-  transition: background-color 140ms ease, transform 140ms ease;
+  transition: opacity 140ms ease, background-color 140ms ease, transform 140ms ease;
 }
 
 .rg-research-node:hover .rg-handle.react-flow__handle,
-.rg-research-node.is-selected .rg-handle.react-flow__handle {
+.rg-handle.react-flow__handle:hover {
+  opacity: 1;
   background-color: var(--accent-primary);
   transform: scale(1.12);
 }
