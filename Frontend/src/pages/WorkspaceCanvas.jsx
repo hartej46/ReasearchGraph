@@ -291,6 +291,7 @@ export default function WorkspaceCanvas() {
   const [chatAutoApprove, setChatAutoApprove] = useState(true);
   const [isChatSending, setIsChatSending] = useState(false);
   const [isEditingNode, setIsEditingNode] = useState(false);
+  const [showInspectorOrganize, setShowInspectorOrganize] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editUrl, setEditUrl] = useState('');
   const [editContent, setEditContent] = useState('');
@@ -1482,6 +1483,7 @@ export default function WorkspaceCanvas() {
 
   useEffect(() => {
     setIsEditingNode(false);
+    setShowInspectorOrganize(false);
     if (selectedNode) {
       setEditTitle(selectedNode.data?.title || '');
       setEditUrl(selectedNode.data?.url || '');
@@ -3381,15 +3383,25 @@ export default function WorkspaceCanvas() {
                 <span className="rg-node-badge" data-node-type={inspectorType}>
                   {inspectorType}
                 </span>
-                <button
-                  type="button"
-                  className="rg-inspector-close"
-                  onClick={() => setSelectedNode(null)}
-                  aria-label="Close detail card"
-                  title="Close"
-                >
-                  <X size={14} strokeWidth={2} />
-                </button>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-ghost rg-btn-xs"
+                    onClick={() => setIsEditingNode((v) => !v)}
+                    style={{ fontSize: '11px', padding: '2px 7px' }}
+                  >
+                    <span>{isEditingNode ? 'Cancel' : 'Edit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="rg-inspector-close"
+                    onClick={() => setSelectedNode(null)}
+                    aria-label="Close detail card"
+                    title="Close"
+                  >
+                    <X size={14} strokeWidth={2} />
+                  </button>
+                </div>
               </div>
 
               <h3 className="rg-inspector-title">{selectedNode.data?.title}</h3>
@@ -3414,26 +3426,6 @@ export default function WorkspaceCanvas() {
                   >
                     <Code2 size={14} strokeWidth={1.75} />
                     <span>Open VS Code Sandbox</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rg-btn rg-btn-secondary"
-                    onClick={() => setIsEditingNode((v) => !v)}
-                  >
-                    <span>{isEditingNode ? 'Cancel' : 'Edit Node'}</span>
-                  </button>
-                </div>
-              )}
-
-              {inspectorType !== 'paper' && inspectorType !== 'code' && inspectorType !== 'experiment' && (
-                <div style={{ marginBottom: '10px' }}>
-                  <button
-                    type="button"
-                    className="rg-btn rg-btn-secondary"
-                    style={{ width: '100%', justifyContent: 'center' }}
-                    onClick={() => setIsEditingNode((v) => !v)}
-                  >
-                    <span>{isEditingNode ? 'Cancel Edit' : 'Edit Node Content & Parameters'}</span>
                   </button>
                 </div>
               )}
@@ -3523,127 +3515,180 @@ export default function WorkspaceCanvas() {
                   )
                 )}
 
-                {inspectorDetails.metrics && (
-                  <div
-                    className="rg-metric-grid"
-                    style={inspectorDetails.prose ? { marginTop: '10px' } : undefined}
-                  >
-                    {Object.entries(inspectorDetails.metrics).map(([key, val]) => (
-                      <div key={key} className="rg-metric-pill">
-                        <span className="rg-metric-key">{key}</span>
-                        <span className="rg-metric-val">
-                          {typeof val === 'object' ? JSON.stringify(val) : String(val)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {inspectorDetails.metrics && (() => {
+                  const internalKeys = new Set([
+                    'inputs_from',
+                    'sandbox_node_id',
+                    'paper_node_id',
+                    'source',
+                    'files',
+                    'ref',
+                    'checks',
+                  ]);
+                  const cleanEntries = Object.entries(inspectorDetails.metrics).filter(
+                    ([k]) => !internalKeys.has(k)
+                  );
+                  if (cleanEntries.length === 0) return null;
+                  return (
+                    <div
+                      className="rg-metric-grid"
+                      style={inspectorDetails.prose ? { marginTop: '10px' } : undefined}
+                    >
+                      {cleanEntries.map(([key, val]) => (
+                        <div key={key} className="rg-metric-pill">
+                          <span className="rg-metric-key">{key}</span>
+                          <span className="rg-metric-val">
+                            {typeof val === 'object' ? JSON.stringify(val) : String(val)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {!inspectorDetails.prose && !inspectorDetails.metrics && (
                   <p className="rg-inspector-empty">No content or metrics recorded.</p>
                 )}
 
-                {/* Topic Group Selector */}
-                {inspectorType !== 'group' && (
-                  <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-subtle, #E5E0D8)' }}>
-                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, marginBottom: '4px', opacity: 0.75 }}>
-                      Topic Group
-                    </label>
-                    <select
-                      className="rg-input"
-                      style={{ padding: '5px 8px', fontSize: '12px' }}
-                      value={selectedNode.data?.groupId || ''}
-                      onChange={(e) => handleGroupChange(e.target.value)}
-                    >
-                      <option value="">Ungrouped</option>
-                      {groupNodes.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.data?.title}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                {/* Tags Editor */}
-                <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-subtle, #E5E0D8)' }}>
-                  <div style={{ fontSize: '11px', fontWeight: 600, marginBottom: '6px', opacity: 0.75 }}>
-                    Tags
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
-                    {(selectedNode.data?.tags || []).map((tag) => (
-                      <span
-                        key={tag}
-                        className="rg-suggestion-chip"
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                {(() => {
+                  const tagCount = (selectedNode.data?.tags || []).length;
+                  const commentCount = inspectorDetails.comments?.length || 0;
+                  const hasGroup = Boolean(selectedNode.data?.groupId);
+                  const metaCount = tagCount + commentCount + (hasGroup ? 1 : 0);
+                  return (
+                    <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid var(--border-paper)' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowInspectorOrganize((v) => !v)}
+                        aria-expanded={showInspectorOrganize}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          background: 'transparent',
+                          border: 'none',
+                          padding: '2px 0',
+                          cursor: 'pointer',
+                          fontSize: '11.5px',
+                          fontWeight: 500,
+                          color: 'var(--text-muted)',
+                        }}
                       >
-                        #{tag}
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveTag(tag)}
-                          style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, color: 'inherit' }}
-                          aria-label={`Remove tag ${tag}`}
-                        >
-                          <X size={10} />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                  <form onSubmit={handleAddTag} style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      type="text"
-                      className="rg-input"
-                      style={{ padding: '4px 8px', fontSize: '12px' }}
-                      value={newTagInput}
-                      onChange={(e) => setNewTagInput(e.target.value)}
-                      placeholder="Add tag..."
-                    />
-                    <button type="submit" className="rg-btn rg-btn-secondary" style={{ padding: '4px 8px' }}>
-                      <Plus size={12} />
-                    </button>
-                  </form>
-                </div>
+                        <span>
+                          {inspectorType !== 'group' ? 'Topic, Tags & Notes' : 'Tags & Notes'}
+                          {metaCount > 0 ? ` (${metaCount})` : ''}
+                        </span>
+                        {showInspectorOrganize ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      </button>
 
-                {/* Comments / Highlights */}
-                <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-subtle, #E5E0D8)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 600, marginBottom: '6px', opacity: 0.75 }}>
-                    <MessageSquare size={12} />
-                    <span>Comments & Highlights ({inspectorDetails.comments?.length || 0})</span>
-                  </div>
-                  {inspectorDetails.comments?.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px', maxHeight: '120px', overflowY: 'auto' }}>
-                      {inspectorDetails.comments.map((c) => (
-                        <div
-                          key={c.id}
-                          style={{
-                            fontSize: '12px',
-                            padding: '6px 8px',
-                            borderRadius: '6px',
-                            background: 'rgba(127,127,127,0.1)',
-                          }}
-                        >
-                          <div>{c.text}</div>
-                          {c.createdAt && (
-                            <div style={{ fontSize: '10px', opacity: 0.6, marginTop: '2px' }}>{c.createdAt}</div>
+                      {showInspectorOrganize && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '8px' }}>
+                          {inspectorType !== 'group' && (
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, marginBottom: '4px', opacity: 0.75 }}>
+                                Topic Group
+                              </label>
+                              <select
+                                className="rg-input"
+                                style={{ padding: '5px 8px', fontSize: '12px' }}
+                                value={selectedNode.data?.groupId || ''}
+                                onChange={(e) => handleGroupChange(e.target.value)}
+                              >
+                                <option value="">Ungrouped</option>
+                                {groupNodes.map((g) => (
+                                  <option key={g.id} value={g.id}>
+                                    {g.data?.title}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                           )}
+
+                          <div>
+                            <div style={{ fontSize: '11px', fontWeight: 600, marginBottom: '6px', opacity: 0.75 }}>
+                              Tags
+                            </div>
+                            {tagCount > 0 && (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
+                                {(selectedNode.data?.tags || []).map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="rg-suggestion-chip"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                  >
+                                    #{tag}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveTag(tag)}
+                                      style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, color: 'inherit' }}
+                                      aria-label={`Remove tag ${tag}`}
+                                    >
+                                      <X size={10} />
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <form onSubmit={handleAddTag} style={{ display: 'flex', gap: '6px' }}>
+                              <input
+                                type="text"
+                                className="rg-input"
+                                style={{ padding: '4px 8px', fontSize: '12px' }}
+                                value={newTagInput}
+                                onChange={(e) => setNewTagInput(e.target.value)}
+                                placeholder="Add tag..."
+                              />
+                              <button type="submit" className="rg-btn rg-btn-secondary" style={{ padding: '4px 8px' }}>
+                                <Plus size={12} />
+                              </button>
+                            </form>
+                          </div>
+
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 600, marginBottom: '6px', opacity: 0.75 }}>
+                              <MessageSquare size={12} />
+                              <span>Comments & Highlights ({commentCount})</span>
+                            </div>
+                            {commentCount > 0 && (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px', maxHeight: '120px', overflowY: 'auto' }}>
+                                {inspectorDetails.comments.map((c) => (
+                                  <div
+                                    key={c.id}
+                                    style={{
+                                      fontSize: '12px',
+                                      padding: '6px 8px',
+                                      borderRadius: '6px',
+                                      background: 'rgba(127,127,127,0.1)',
+                                    }}
+                                  >
+                                    <div>{c.text}</div>
+                                    {c.createdAt && (
+                                      <div style={{ fontSize: '10px', opacity: 0.6, marginTop: '2px' }}>{c.createdAt}</div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            <form onSubmit={handleAddComment} style={{ display: 'flex', gap: '6px' }}>
+                              <input
+                                type="text"
+                                className="rg-input"
+                                style={{ padding: '4px 8px', fontSize: '12px' }}
+                                value={newCommentInput}
+                                onChange={(e) => setNewCommentInput(e.target.value)}
+                                placeholder="Add comment or highlight..."
+                              />
+                              <button type="submit" className="rg-btn rg-btn-secondary" style={{ padding: '4px 8px' }}>
+                                <Plus size={12} />
+                              </button>
+                            </form>
+                          </div>
                         </div>
-                      ))}
+                      )}
                     </div>
-                  )}
-                  <form onSubmit={handleAddComment} style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      type="text"
-                      className="rg-input"
-                      style={{ padding: '4px 8px', fontSize: '12px' }}
-                      value={newCommentInput}
-                      onChange={(e) => setNewCommentInput(e.target.value)}
-                      placeholder="Add comment or highlight..."
-                    />
-                    <button type="submit" className="rg-btn rg-btn-secondary" style={{ padding: '4px 8px' }}>
-                      <Plus size={12} />
-                    </button>
-                  </form>
-                </div>
+                  );
+                })()}
               </div>
             </div>
           )}
