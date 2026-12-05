@@ -3771,18 +3771,83 @@ export default function WorkspaceCanvas() {
                 );
               }
 
+              const RUN_START_PREFIXES = [
+                'Run SMOTE',
+                'Analyzed ',
+                'What-If',
+                '[SANDBOX',
+                '[VERIFY',
+                '[RUN EXPERIMENT]',
+                'Reproduced ',
+              ];
+              const RUN_END_PREFIXES = [
+                'Analyzed ',
+                'Reproduction complete',
+                'Reproduction failed',
+                'What-If',
+              ];
+              const startsStandaloneRun = (action = '') =>
+                RUN_START_PREFIXES.some((prefix) => action.startsWith(prefix));
+              const endsStandaloneRun = (action = '') =>
+                RUN_END_PREFIXES.some((prefix) => action.startsWith(prefix));
+              const parseLogTime = (ts) => {
+                if (!ts) return NaN;
+                return Date.parse(ts);
+              };
+
               const chatBlocks = [];
+              let lastTurnOrigin = 'run';
               filteredLogs.forEach((log) => {
                 if (log.action === '[USER CHAT]') {
-                  chatBlocks.push({ kind: 'user', id: `u-${log.id}`, log });
+                  lastTurnOrigin = 'chat';
+                  const prev = chatBlocks[chatBlocks.length - 1];
+                  const normalizedPrompt = String(log.reasoning || '').trim();
+                  if (
+                    prev?.kind === 'user' &&
+                    normalizedPrompt &&
+                    String(prev.log?.reasoning || '').trim() === normalizedPrompt
+                  ) {
+                    prev.log = log;
+                  } else {
+                    chatBlocks.push({ kind: 'user', id: `u-${log.id}`, log });
+                  }
                 } else if (log.action === '[AI CHAT]') {
+                  lastTurnOrigin = 'chat';
                   chatBlocks.push({ kind: 'ai', id: `a-${log.id}`, log });
                 } else {
                   const prev = chatBlocks[chatBlocks.length - 1];
-                  if (prev && prev.kind === 'actions') {
+                  const prevLastLog = prev?.kind === 'actions' ? prev.items[prev.items.length - 1] : null;
+                  const prevTime = parseLogTime(prevLastLog?.created_at);
+                  const currTime = parseLogTime(log.created_at);
+                  const gapThreshold = prev?.fromChat ? 120000 : 30000;
+                  const hasTimeGap =
+                    Number.isFinite(prevTime) && Number.isFinite(currTime) && currTime - prevTime > gapThreshold;
+                  const isNewRunBoundary =
+                    !prev ||
+                    prev.kind !== 'actions' ||
+                    hasTimeGap ||
+                    startsStandaloneRun(log.action) ||
+                    (!prev.fromChat && endsStandaloneRun(prevLastLog?.action));
+
+                  if (!isNewRunBoundary) {
                     prev.items.push(log);
                   } else {
-                    chatBlocks.push({ kind: 'actions', id: `act-${log.id}`, items: [log] });
+                    const isFollowingUserChat = prev?.kind === 'user';
+                    const fromChat =
+                      (isFollowingUserChat && !startsStandaloneRun(log.action)) ||
+                      (lastTurnOrigin === 'chat' &&
+                        Boolean(prev?.fromChat) &&
+                        !startsStandaloneRun(log.action) &&
+                        !hasTimeGap);
+                    if (!fromChat) {
+                      lastTurnOrigin = 'run';
+                    }
+                    chatBlocks.push({
+                      kind: 'actions',
+                      id: `act-${log.id}`,
+                      items: [log],
+                      fromChat,
+                    });
                   }
                 }
               });
@@ -3872,7 +3937,14 @@ export default function WorkspaceCanvas() {
                   expandedActionGroups[block.id] !== undefined
                     ? expandedActionGroups[block.id]
                     : hasPendingInGroup && actionItems.length <= 4;
-                const naturalText = summarizeActionGroup(actionItems);
+                const standaloneHeadline = !block.fromChat
+                  ? actionItems.find((item) =>
+                      ['Analyzed ', 'Reproduction complete', 'Reproduction failed', 'What-If'].some((p) =>
+                        String(item.action || '').startsWith(p)
+                      )
+                    )?.action || summarizeActionGroup(actionItems)
+                  : summarizeActionGroup(actionItems);
+                const naturalText = standaloneHeadline;
                 const statusText = hasPendingInGroup
                   ? `${pendingItems.length} proposed change${pendingItems.length > 1 ? 's' : ''} awaiting review`
                   : `${actionItems.length} graph action${actionItems.length > 1 ? 's' : ''} applied`;
@@ -3881,18 +3953,73 @@ export default function WorkspaceCanvas() {
                   ? agents.find((a) => a.name === actionAgentName)
                   : null;
                 const actionVote = ratedLogs[block.id];
+                const runTimestamp = (() => {
+                  const raw = actionItems[0]?.created_at;
+                  if (!raw) return '';
+                  const parsed = new Date(raw);
+                  if (Number.isNaN(parsed.getTime())) return '';
+                  return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                })();
 
                 return (
                   <div
                     key={block.id}
+                    className="rg-action-block"
+                    data-standalone-run={block.fromChat ? 'false' : 'true'}
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '8px',
                       alignSelf: 'stretch',
+                      ...(block.fromChat
+                        ? {}
+                        : {
+                            paddingTop: '10px',
+                            borderTop: '1px dashed var(--border-paper)',
+                          }),
                     }}
                   >
+                    {!block.fromChat && (
+                      <div
+                        className="rg-standalone-run-header"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                        }}
+                      >
+                        <span
+                          className="font-mono"
+                          style={{
+                            fontSize: '10px',
+                            fontWeight: 600,
+                            letterSpacing: '0.04em',
+                            textTransform: 'uppercase',
+                            color: 'var(--accent)',
+                            background: 'var(--bg-subtle)',
+                            border: '1px solid var(--border-paper)',
+                            borderRadius: '999px',
+                            padding: '2px 8px',
+                          }}
+                        >
+                          Workspace Run
+                        </span>
+                        {runTimestamp && (
+                          <span
+                            className="font-mono"
+                            style={{
+                              fontSize: '10px',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            {runTimestamp}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div
+                      className="rg-action-summary"
                       style={{
                         fontSize: '14px',
                         fontWeight: 400,
@@ -3903,205 +4030,239 @@ export default function WorkspaceCanvas() {
                       {naturalText}
                     </div>
 
-                    <div className={`rg-action-summary ${hasPendingInGroup ? 'is-pending' : ''}`}>
-                      <button
-                        type="button"
-                        className="rg-action-summary-header"
-                        onClick={() =>
-                          setExpandedActionGroups((prev) => ({
-                            ...prev,
-                            [block.id]: !isExpanded,
-                          }))
-                        }
-                        aria-expanded={isExpanded}
+                    {actionItems.length === 1 && !hasPendingInGroup ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          fontSize: '11.5px',
+                          color: 'var(--text-muted)',
+                        }}
                       >
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
-                          {hasPendingInGroup ? (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          <CheckCircle2 size={12} strokeWidth={2} style={{ color: 'var(--status-idle)' }} />
+                          <span>{actionAgentName || 'Applied'}</span>
+                        </span>
+                        {actionItems[0]?.node_id && (() => {
+                          const targetNode = nodes.find((n) => n.id === actionItems[0].node_id);
+                          return targetNode ? (
+                            <button
+                              type="button"
+                              className="rg-btn rg-btn-ghost rg-btn-xs"
+                              onClick={() => focusNodeOnCanvas(targetNode)}
+                              style={{ padding: '1px 6px', fontSize: '11px' }}
+                            >
+                              <Eye size={11} />
+                              <span>Focus</span>
+                            </button>
+                          ) : null;
+                        })()}
+                      </div>
+                    ) : (
+                      <>
+                        <div className={`rg-action-summary ${hasPendingInGroup ? 'is-pending' : ''}`}>
+                          <button
+                            type="button"
+                            className="rg-action-summary-header"
+                            onClick={() =>
+                              setExpandedActionGroups((prev) => ({
+                                ...prev,
+                                [block.id]: !isExpanded,
+                              }))
+                            }
+                            aria-expanded={isExpanded}
+                          >
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+                              {hasPendingInGroup ? (
+                                <span
+                                  style={{
+                                    width: '7px',
+                                    height: '7px',
+                                    borderRadius: '999px',
+                                    backgroundColor: 'var(--accent-amber)',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                              ) : (
+                                <CheckCircle2
+                                  size={14}
+                                  strokeWidth={2}
+                                  style={{ color: 'var(--status-idle)', flexShrink: 0 }}
+                                />
+                              )}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {statusText}
+                              </span>
+                            </div>
                             <span
                               style={{
-                                width: '7px',
-                                height: '7px',
-                                borderRadius: '999px',
-                                backgroundColor: 'var(--accent-amber)',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                fontSize: '11px',
+                                fontWeight: 500,
+                                color: 'var(--text-muted)',
                                 flexShrink: 0,
                               }}
-                            />
-                          ) : (
-                            <CheckCircle2
-                              size={14}
-                              strokeWidth={2}
-                              style={{ color: 'var(--status-idle)', flexShrink: 0 }}
-                            />
-                          )}
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {statusText}
-                          </span>
-                        </div>
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            fontSize: '11px',
-                            fontWeight: 500,
-                            color: 'var(--text-muted)',
-                            flexShrink: 0,
-                          }}
-                        >
-                          <span>{isExpanded ? 'Hide' : 'Inspect'}</span>
-                          {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        </span>
-                      </button>
+                            >
+                              <span>{isExpanded ? 'Hide' : 'Inspect'}</span>
+                              {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                            </span>
+                          </button>
 
-                      {isExpanded && (
-                        <div>
-                          {actionItems.map((log) => {
-                            const isPending = log.approval_status === 'pending';
-                            const isDecisionBusy = pendingLogId !== null;
-                            const isThisLogPending = pendingLogId === log.id;
-                            const matchedNode = log.node_id
-                              ? nodes.find((n) => n.id === log.node_id)
-                              : null;
+                          {isExpanded && (
+                            <div>
+                              {actionItems.map((log) => {
+                                const isPending = log.approval_status === 'pending';
+                                const isDecisionBusy = pendingLogId !== null;
+                                const isThisLogPending = pendingLogId === log.id;
+                                const matchedNode = log.node_id
+                                  ? nodes.find((n) => n.id === log.node_id)
+                                  : null;
 
-                            return (
-                              <div key={log.id} className="rg-action-item-row" style={{ flexDirection: 'column', gap: '6px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', width: '100%' }}>
-                                  <div style={{ minWidth: 0 }}>
-                                    <div style={{ fontSize: '12.5px', fontWeight: 500, color: 'var(--text-ink)', lineHeight: 1.4 }}>
-                                      {formatFriendlyActionTitle(log)}
-                                    </div>
-                                    {log.reasoning && (
-                                      <div style={{ marginTop: '2px', fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
-                                        {log.reasoning}
+                                return (
+                                  <div key={log.id} className="rg-action-item-row" style={{ flexDirection: 'column', gap: '6px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', width: '100%' }}>
+                                      <div style={{ minWidth: 0 }}>
+                                        <div style={{ fontSize: '12.5px', fontWeight: 500, color: 'var(--text-ink)', lineHeight: 1.4 }}>
+                                          {formatFriendlyActionTitle(log)}
+                                        </div>
+                                        {log.reasoning && (
+                                          <div style={{ marginTop: '2px', fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                                            {log.reasoning}
+                                          </div>
+                                        )}
                                       </div>
-                                    )}
-                                  </div>
 
-                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                                    {matchedNode && (
-                                      <button
-                                        type="button"
-                                        className="rg-btn rg-btn-ghost rg-btn-xs"
-                                        onClick={() => focusNodeOnCanvas(matchedNode)}
-                                        title="Focus node on canvas"
-                                      >
-                                        <Eye size={12} />
-                                        <span>Inspect</span>
-                                      </button>
-                                    )}
-                                    {matchedNode && log.approval_status === 'approved' && (
-                                      <button
-                                        type="button"
-                                        className="rg-btn rg-btn-ghost rg-btn-xs"
-                                        style={{ color: 'var(--text-muted)' }}
-                                        onClick={async () => {
-                                          await onNodesDelete([matchedNode]);
-                                          await refreshGraph(workspaceId);
-                                        }}
-                                        title="Undo by removing this node"
-                                      >
-                                        <RotateCcw size={11} />
-                                        <span>Undo</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {isPending && (
-                                  <>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', width: '100%' }}>
-                                      <button
-                                        type="button"
-                                        className="rg-btn rg-btn-primary rg-btn-xs"
-                                        disabled={isDecisionBusy}
-                                        onClick={() => handleDecision(log.id, 'approved')}
-                                      >
-                                        <Check size={12} strokeWidth={2} />
-                                        <span>{isThisLogPending ? 'Applying...' : 'Approve'}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="rg-btn rg-btn-secondary rg-btn-xs"
-                                        disabled={isDecisionBusy}
-                                        onClick={() => handleDecision(log.id, 'rejected')}
-                                      >
-                                        <X size={12} strokeWidth={2} />
-                                        <span>Dismiss</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="rg-btn rg-btn-ghost rg-btn-xs"
-                                        disabled={isDecisionBusy}
-                                        onClick={() =>
-                                          setRedirectLogId((prev) => (prev === log.id ? null : log.id))
-                                        }
-                                      >
-                                        Revise
-                                      </button>
+                                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                                        {matchedNode && (
+                                          <button
+                                            type="button"
+                                            className="rg-btn rg-btn-ghost rg-btn-xs"
+                                            onClick={() => focusNodeOnCanvas(matchedNode)}
+                                            title="Focus node on canvas"
+                                          >
+                                            <Eye size={12} />
+                                            <span>Inspect</span>
+                                          </button>
+                                        )}
+                                        {matchedNode && log.approval_status === 'approved' && (
+                                          <button
+                                            type="button"
+                                            className="rg-btn rg-btn-ghost rg-btn-xs"
+                                            style={{ color: 'var(--text-muted)' }}
+                                            onClick={async () => {
+                                              await onNodesDelete([matchedNode]);
+                                              await refreshGraph(workspaceId);
+                                            }}
+                                            title="Undo by removing this node"
+                                          >
+                                            <RotateCcw size={11} />
+                                            <span>Undo</span>
+                                          </button>
+                                        )}
+                                      </div>
                                     </div>
-                                    {redirectLogId === log.id && (
-                                      <form
-                                        onSubmit={(e) => {
-                                          e.preventDefault();
-                                          if (!redirectFeedback.trim()) return;
-                                          handleDecision(log.id, 'redirected', redirectFeedback);
-                                        }}
-                                        style={{ display: 'flex', gap: '6px', width: '100%' }}
-                                      >
-                                        <input
-                                          type="text"
-                                          className="rg-input"
-                                          style={{ padding: '4px 8px', fontSize: '12px' }}
-                                          value={redirectFeedback}
-                                          onChange={(e) => setRedirectFeedback(e.target.value)}
-                                          placeholder="Describe how to revise..."
-                                        />
-                                        <button type="submit" className="rg-btn rg-btn-primary rg-btn-xs">
-                                          Send
-                                        </button>
-                                      </form>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
 
-                    {actionAgentName && (
-                      <div className="rg-chat-feedback-row">
-                        <span>{actionAgentName}</span>
-                        {matchedActionAgent && (
-                          <span className="rg-chat-feedback-actions">
-                            <button
-                              type="button"
-                              className={`rg-chat-feedback-btn ${actionVote === 'up' ? 'is-chosen' : ''}`}
-                              onClick={() => {
-                                setRatedLogs((prev) => ({ ...prev, [block.id]: 'up' }));
-                                handleRateAgent(matchedActionAgent.id, 0.2);
-                              }}
-                              title="Helpful actions"
-                              aria-label="Mark actions helpful"
-                            >
-                              <ThumbsUp size={11} strokeWidth={1.8} />
-                            </button>
-                            <button
-                              type="button"
-                              className={`rg-chat-feedback-btn ${actionVote === 'down' ? 'is-chosen' : ''}`}
-                              onClick={() => {
-                                setRatedLogs((prev) => ({ ...prev, [block.id]: 'down' }));
-                                handleRateAgent(matchedActionAgent.id, -0.2);
-                              }}
-                              title="Actions need improvement"
-                              aria-label="Mark actions need improvement"
-                            >
-                              <ThumbsDown size={11} strokeWidth={1.8} />
-                            </button>
-                          </span>
+                                    {isPending && (
+                                      <>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', width: '100%' }}>
+                                          <button
+                                            type="button"
+                                            className="rg-btn rg-btn-primary rg-btn-xs"
+                                            disabled={isDecisionBusy}
+                                            onClick={() => handleDecision(log.id, 'approved')}
+                                          >
+                                            <Check size={12} strokeWidth={2} />
+                                            <span>{isThisLogPending ? 'Applying...' : 'Approve'}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="rg-btn rg-btn-secondary rg-btn-xs"
+                                            disabled={isDecisionBusy}
+                                            onClick={() => handleDecision(log.id, 'rejected')}
+                                          >
+                                            <X size={12} strokeWidth={2} />
+                                            <span>Dismiss</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="rg-btn rg-btn-ghost rg-btn-xs"
+                                            disabled={isDecisionBusy}
+                                            onClick={() =>
+                                              setRedirectLogId((prev) => (prev === log.id ? null : log.id))
+                                            }
+                                          >
+                                            Revise
+                                          </button>
+                                        </div>
+                                        {redirectLogId === log.id && (
+                                          <form
+                                            onSubmit={(e) => {
+                                              e.preventDefault();
+                                              if (!redirectFeedback.trim()) return;
+                                              handleDecision(log.id, 'redirected', redirectFeedback);
+                                            }}
+                                            style={{ display: 'flex', gap: '6px', width: '100%' }}
+                                          >
+                                            <input
+                                              type="text"
+                                              className="rg-input"
+                                              style={{ padding: '4px 8px', fontSize: '12px' }}
+                                              value={redirectFeedback}
+                                              onChange={(e) => setRedirectFeedback(e.target.value)}
+                                              placeholder="Describe how to revise..."
+                                            />
+                                            <button type="submit" className="rg-btn rg-btn-primary rg-btn-xs">
+                                              Send
+                                            </button>
+                                          </form>
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {actionAgentName && (
+                          <div className="rg-chat-feedback-row">
+                            <span>{actionAgentName}</span>
+                            {matchedActionAgent && (
+                              <span className="rg-chat-feedback-actions">
+                                <button
+                                  type="button"
+                                  className={`rg-chat-feedback-btn ${actionVote === 'up' ? 'is-chosen' : ''}`}
+                                  onClick={() => {
+                                    setRatedLogs((prev) => ({ ...prev, [block.id]: 'up' }));
+                                    handleRateAgent(matchedActionAgent.id, 0.2);
+                                  }}
+                                  title="Helpful actions"
+                                  aria-label="Mark actions helpful"
+                                >
+                                  <ThumbsUp size={11} strokeWidth={1.8} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`rg-chat-feedback-btn ${actionVote === 'down' ? 'is-chosen' : ''}`}
+                                  onClick={() => {
+                                    setRatedLogs((prev) => ({ ...prev, [block.id]: 'down' }));
+                                    handleRateAgent(matchedActionAgent.id, -0.2);
+                                  }}
+                                  title="Actions need improvement"
+                                  aria-label="Mark actions need improvement"
+                                >
+                                  <ThumbsDown size={11} strokeWidth={1.8} />
+                                </button>
+                              </span>
+                            )}
+                          </div>
                         )}
-                      </div>
+                      </>
                     )}
                   </div>
                 );
@@ -4233,28 +4394,6 @@ export default function WorkspaceCanvas() {
               gap: '8px',
             }}
           >
-            {selectedNode && (
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontSize: '11px',
-                  fontWeight: 500,
-                  color: 'var(--text-muted)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <span className="rg-node-badge" data-node-type={selectedNode.data?.type}>
-                  {getNodeTypeStyle(selectedNode.data?.type)?.label || selectedNode.data?.type}
-                </span>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {selectedNode.data?.title}
-                </span>
-              </div>
-            )}
             <textarea
               className="rg-textarea"
               rows={2}
